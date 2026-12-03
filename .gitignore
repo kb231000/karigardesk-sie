@@ -1,0 +1,19 @@
+# Secrets & environment
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Runtime databases & temp artifacts
+data/*.db
+data/*.db-wal
+data/*.db-shm
+*.log
+.DS_Store
+Thumbs.db

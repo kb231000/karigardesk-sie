@@ -1,0 +1,445 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>KarigarDesk · SIE Indian Job-Work Settlement Agent</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --panel: #131a2e;
+      --panel-2: #19233d;
+      --border: #263458;
+      --text: #e8eefc;
+      --muted: #93a4cc;
+      --accent: #5b8cff;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --purple: #a78bfa;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --sans: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: var(--sans); background: var(--bg); color: var(--text); }
+    header {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 14px 24px; background: var(--panel); border-bottom: 1px solid var(--border);
+      position: sticky; top: 0; z-index: 10;
+    }
+    .brand h1 { margin: 0; font-size: 18px; letter-spacing: 0.2px; }
+    .brand small { color: var(--muted); font-size: 12px; }
+    .top-proof { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .pill {
+      padding: 5px 11px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      border: 1px solid var(--border); background: var(--panel-2);
+    }
+    .pill.ok { border-color: #1f6f43; background: #0f2e1e; color: #7ef4ae; }
+    .pill.warn { border-color: #7a5210; background: #2d1f07; color: #fcd34d; }
+    .pill.err { border-color: #7f1d1d; background: #2d0f12; color: #fca5a5; }
+    button {
+      cursor: pointer; border: 1px solid var(--border); background: var(--panel-2);
+      color: var(--text); border-radius: 8px; padding: 8px 13px; font-weight: 600; font-size: 13px;
+    }
+    button:hover { border-color: var(--accent); }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button.approve { background: #16a34a; border-color: #16a34a; color: #fff; }
+    button.danger { background: #b91c1c; border-color: #b91c1c; color: #fff; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    main {
+      display: grid; grid-template-columns: 370px 1fr; gap: 18px;
+      padding: 18px 24px; max-width: 1580px; margin: 0 auto;
+    }
+    @media (max-width: 1020px) { main { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 12px; padding: 16px; margin-bottom: 14px;
+    }
+    .card h2 { margin: 0 0 10px; font-size: 14px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); }
+    .case-item {
+      border: 1px solid var(--border); background: var(--panel-2); border-radius: 10px;
+      padding: 11px 12px; margin-bottom: 10px;
+    }
+    .case-item h3 { margin: 0 0 4px; font-size: 13.5px; }
+    .case-item p { margin: 0 0 8px; font-size: 12px; color: var(--muted); line-height: 1.4; }
+    .badges { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; }
+    .badge { font-size: 11px; padding: 2px 7px; border-radius: 6px; background: #0f172a; border: 1px solid var(--border); color: #cbd5e1; }
+    .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    @media (max-width: 820px) { .grid-2 { grid-template-columns: 1fr; } }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { padding: 7px 8px; border-bottom: 1px solid var(--border); text-align: left; }
+    th { color: var(--muted); font-weight: 600; font-size: 11.5px; text-transform: uppercase; }
+    .num { text-align: right; font-family: var(--mono); }
+    pre {
+      background: #070b15; border: 1px solid var(--border); border-radius: 8px;
+      padding: 12px; overflow: auto; font-family: var(--mono); font-size: 11.5px;
+      max-height: 300px; white-space: pre-wrap; word-break: break-word;
+    }
+    .reply-box {
+      background: #0d231a; border: 1px solid #1e563b; border-radius: 10px;
+      padding: 12px 14px; font-size: 14px; line-height: 1.55; white-space: pre-wrap;
+    }
+    .trace-step {
+      display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;
+      padding: 8px 10px; border-left: 3px solid var(--accent); background: #0f172a;
+      border-radius: 6px; margin-bottom: 7px; font-size: 12.5px;
+    }
+    .trace-step .model { font-family: var(--mono); font-size: 11px; color: var(--purple); }
+    .bar-wrap { height: 7px; background: #0a0f1d; border-radius: 99px; overflow: hidden; margin-top: 4px; }
+    .bar-fill { height: 100%; background: var(--accent); }
+    .spinner { display: inline-block; width: 13px; height: 13px; border: 2px solid #fff5; border-top-color: #fff; border-radius: 50%; animation: spin 0.7s linear infinite; vertical-align: middle; margin-right: 6px; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    textarea, select, input[type="file"] {
+      width: 100%; background: #0b1020; color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 8px; font-family: var(--sans); font-size: 13px; margin-bottom: 8px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>KarigarDesk · SIE Indian Job-Work Settlement Agent</h1>
+      <small>Marathi/Hindi Voice · Handwritten Parchi OCR · PDF GST Bills · Mass-Balance · TDS §194C/206AA · GST §143 · Tally XML</small>
+    </div>
+    <div class="top-proof">
+      <span id="tbBadge" class="pill ok">Trial Balance: Balanced</span>
+      <span id="mbBadge" class="pill ok">Mass Balance: Reconciled</span>
+      <button onclick="resetBook()">Reset Demo Book</button>
+    </div>
+  </header>
+
+  <main>
+    <section>
+      <div class="card">
+        <h2>5 Live SIE Demo Cases</h2>
+        <div id="casesList"></div>
+      </div>
+
+      <div class="card">
+        <h2>Custom Submission (Live SIE)</h2>
+        <select id="customFmt" onchange="toggleCustomInput()">
+          <option value="text">WhatsApp Text (Hindi / Hinglish / Marathi)</option>
+          <option value="voice">Voice Note (.mp3 / .wav)</option>
+          <option value="photo">Handwritten Parchi Photo (.png / .jpg)</option>
+          <option value="pdf">PDF GST Labour Bill (.pdf)</option>
+        </select>
+        <select id="customLang">
+          <option value="">Auto-detect language</option>
+          <option value="mr">Marathi</option>
+          <option value="hi">Hindi</option>
+          <option value="hinglish">Hinglish</option>
+          <option value="en">English</option>
+        </select>
+        <textarea id="customText" rows="3" placeholder="Paste a karigar WhatsApp message..."></textarea>
+        <input id="customFile" type="file" style="display:none" />
+        <button class="primary" style="width:100%" onclick="runCustom()" id="customBtn">Run Through SIE Pipeline</button>
+      </div>
+
+      <div class="card">
+        <h2>Open Job-Work Challans</h2>
+        <div id="challansTable"></div>
+      </div>
+    </section>
+
+    <section>
+      <div id="activeProposalCard" class="card">
+        <h2>Active Settlement Decision &amp; SIE Trace</h2>
+        <p style="color:var(--muted);font-size:13px;">Run any of the 5 cases on the left to execute the live SIE Serverless pipeline (Whisper, LightOnOCR, Docling, GLiNER2.5-Decide, BGE-M3, Qwen3-Reranker, Qwen3.8, Qwen3Guard).</p>
+      </div>
+
+      <div class="card">
+        <h2>Live Accounting &amp; Physical Mass-Balance Proof</h2>
+        <div id="proofPanel"></div>
+      </div>
+    </section>
+  </main>
+
+<script>
+let STATE = null;
+let ACTIVE_PROPOSAL = null;
+let BUSY = false;
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, m => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[m]));
+}
+
+function decisionPill(d) {
+  if (d === "APPROVED_AND_POSTED") return `<span class="pill ok">APPROVED &amp; POSTED</span>`;
+  if (d === "AWAITING_APPROVAL") return `<span class="pill warn">AWAITING HUMAN APPROVAL</span>`;
+  if (d === "NEEDS_CLARIFICATION") return `<span class="pill warn">ASKING CLARIFICATION (NO GUESS)</span>`;
+  if (d === "HELD_BY_RULE") return `<span class="pill err">HELD BY RULE</span>`;
+  if (d === "BLOCKED_NEVER_OP") return `<span class="pill err">BLOCKED · NEVER-OP VETO</span>`;
+  if (d === "DUPLICATE_IGNORED") return `<span class="pill warn">DUPLICATE IGNORED (SHA-256)</span>`;
+  return `<span class="pill">${esc(d)}</span>`;
+}
+
+async function fetchState() {
+  const res = await fetch("/api/state");
+  STATE = await res.json();
+  renderSidebar();
+  renderProof();
+  if (!ACTIVE_PROPOSAL && STATE.proposals.length) {
+    ACTIVE_PROPOSAL = STATE.proposals[0];
+  }
+  renderActiveProposal();
+}
+
+function renderSidebar() {
+  const tb = STATE.trial_balance;
+  const tbEl = document.getElementById("tbBadge");
+  tbEl.className = "pill " + (tb.balanced ? "ok" : "err");
+  tbEl.textContent = `Trial Balance: ${tb.balanced ? "BALANCED" : "UNBALANCED"} (Dr Rs ${tb.total_debit_inr.toLocaleString()} = Cr Rs ${tb.total_credit_inr.toLocaleString()})`;
+
+  const mb = tb.mass_balance_summary_kg;
+  const mbEl = document.getElementById("mbBadge");
+  mbEl.className = "pill " + (mb.reconciled ? "ok" : "err");
+  mbEl.textContent = `Mass Balance: ${mb.reconciled ? "RECONCILED" : "MISMATCH"} (${mb.raw_settled_kg} kg)`;
+
+  document.getElementById("casesList").innerHTML = STATE.demo_cases.map(c => `
+    <div class="case-item">
+      <h3>${esc(c.title)}</h3>
+      <p>${esc(c.subtitle)}</p>
+      <div class="badges">${c.badges.map(b => `<span class="badge">${esc(b)}</span>`).join("")}</div>
+      <div class="row">
+        <button class="primary" ${BUSY ? "disabled" : ""} onclick="runCase('${c.id}')">
+          ${BUSY ? '<span class="spinner"></span>Running...' : 'Run Live SIE'}
+        </button>
+        ${c.input_format === "voice" ? `<audio controls src="/api/fixtures/${c.filename}" style="height:28px;max-width:180px;"></audio>` : ""}
+        ${c.input_format === "photo" || c.input_format === "pdf" ? `<a href="/api/fixtures/${c.filename}" target="_blank" style="color:var(--accent);font-size:12px;">Preview ${c.input_format.toUpperCase()}</a>` : ""}
+      </div>
+    </div>
+  `).join("");
+
+  document.getElementById("challansTable").innerHTML = `
+    <table>
+      <thead><tr><th>Challan</th><th>Lot</th><th class="num">Open kg</th><th>Status</th></tr></thead>
+      <tbody>
+        ${STATE.challans.map(ch => `
+          <tr>
+            <td style="font-family:var(--mono)">${esc(ch.challan_no)}</td>
+            <td>${esc(ch.lot_label)}<br><small style="color:var(--muted)">Issued ${esc(ch.issue_date)}</small></td>
+            <td class="num">${ch.remaining_raw_kg}</td>
+            <td><span class="badge">${esc(ch.status)}</span></td>
+          </tr>
+        `).join("")}
+      </tbody>
+    </table>`;
+}
+
+function renderActiveProposal() {
+  const box = document.getElementById("activeProposalCard");
+  const p = ACTIVE_PROPOSAL;
+  if (!p) return;
+
+  const canApprove = p.decision === "AWAITING_APPROVAL";
+  const isHeld = p.decision === "HELD_BY_RULE";
+
+  const renderCandidates = (title, res) => {
+    if (!res) return "";
+    return `
+      <div style="margin-bottom:10px;">
+        <div class="row" style="justify-content:space-between;">
+          <strong>${title}</strong>
+          <span class="badge">${esc(res.status)} · conf ${res.confidence.toFixed(2)} · margin ${res.margin.toFixed(2)}</span>
+        </div>
+        <div style="font-size:12px;color:var(--muted);margin:3px 0 6px;">${esc(res.reason)}</div>
+        ${res.candidates.map(c => `
+          <div style="font-size:11.5px;margin-bottom:5px;">
+            <div class="row" style="justify-content:space-between;">
+              <span>${esc(c.label)}</span>
+              <span style="font-family:var(--mono)">comb=${c.combined_score.toFixed(2)} (rerank=${c.rerank_score.toFixed(2)}, emb=${c.embed_score.toFixed(2)})</span>
+            </div>
+            <div class="bar-wrap"><div class="bar-fill" style="width:${Math.min(100, Math.round(c.combined_score*100))}%"></div></div>
+          </div>
+        `).join("")}
+      </div>`;
+  };
+
+  box.innerHTML = `
+    <div class="row" style="justify-content:space-between;margin-bottom:12px;">
+      <div>
+        <h2 style="margin-bottom:4px;">Proposal ${esc(p.proposal_id)} · ${esc(p.source_name)} (${esc(p.input_format)})</h2>
+        ${decisionPill(p.decision)}
+        ${p.posted_voucher_no ? `<span class="pill ok">Voucher: ${esc(p.posted_voucher_no)}</span>` : ""}
+      </div>
+      <div class="row">
+        ${canApprove ? `<button class="approve" onclick="approve('${p.proposal_id}')">Approve &amp; Post to Ledger</button>` : ""}
+        ${canApprove || isHeld ? `<button class="danger" onclick="reject('${p.proposal_id}')">Reject</button>` : ""}
+      </div>
+    </div>
+
+    <div style="margin-bottom:12px;">
+      ${p.decision_reasons.map(r => `<div style="font-size:13px;padding:7px 10px;background:#0f172a;border-radius:7px;margin-bottom:5px;border-left:3px solid ${p.decision.includes('HOLD')||p.decision.includes('BLOCKED') ? 'var(--red)' : 'var(--green)'}">${esc(r)}</div>`).join("")}
+    </div>
+
+    <div class="grid-2" style="margin-bottom:12px;">
+      <div style="background:var(--panel-2);padding:12px;border-radius:10px;border:1px solid var(--border);">
+        <strong style="font-size:12px;color:var(--muted);text-transform:uppercase;">Outgoing Reply (${esc(p.reply_language)}) · SIE Guard</strong>
+        <div class="row" style="margin:6px 0 8px;">
+          ${p.guard_verdict ? `<span class="pill ${p.guard_verdict.safe ? 'ok' : 'err'}">${esc(p.guard_verdict.model)}: ${esc(p.guard_verdict.label)}</span>` : ""}
+        </div>
+        <div class="reply-box">${esc(p.reply_text)}</div>
+      </div>
+
+      <div style="background:var(--panel-2);padding:12px;border-radius:10px;border:1px solid var(--border);">
+        <strong style="font-size:12px;color:var(--muted);text-transform:uppercase;">Entity Matching (BGE-M3 + Qwen3-Reranker Margin Gate)</strong>
+        <div style="margin-top:8px;">
+          ${renderCandidates("Karigar Match", p.karigar_resolution)}
+          ${renderCandidates("Challan / Lot Match", p.challan_resolution)}
+        </div>
+      </div>
+    </div>
+
+    ${p.mass_balance && p.tax_tds ? `
+      <div class="grid-2" style="margin-bottom:12px;">
+        <div style="background:var(--panel-2);padding:12px;border-radius:10px;border:1px solid var(--border);">
+          <strong style="font-size:12px;color:var(--muted);text-transform:uppercase;">Physical Mass-Balance &amp; GST §143</strong>
+          <table style="margin-top:6px;">
+            <tr><td>Raw Accounted</td><td class="num">${p.mass_balance.raw_accounted_kg} kg</td></tr>
+            <tr><td>Finished Goods In</td><td class="num">${p.mass_balance.finished_weight_kg} kg</td></tr>
+            <tr><td>Scrap Returned</td><td class="num">${p.mass_balance.scrap_weight_kg} kg</td></tr>
+            <tr><td>Process Loss</td><td class="num">${p.mass_balance.process_loss_kg} kg (${p.mass_balance.loss_pct}% vs ${p.mass_balance.allowed_loss_pct}% norm)</td></tr>
+            <tr><td>Excess Shrinkage Exposure</td><td class="num" style="color:${p.mass_balance.excess_shrinkage_kg>0?'var(--red)':'var(--green)'}">${p.mass_balance.excess_shrinkage_kg} kg (Rs ${p.mass_balance.material_exposure_inr.toLocaleString()})</td></tr>
+            ${p.section_143 ? `<tr><td>GST §143 Clock</td><td class="num">${p.section_143.days_elapsed}d / 365d (${esc(p.section_143.status)})</td></tr>` : ""}
+          </table>
+        </div>
+        <div style="background:var(--panel-2);padding:12px;border-radius:10px;border:1px solid var(--border);">
+          <strong style="font-size:12px;color:var(--muted);text-transform:uppercase;">Deterministic GST, TDS §194C &amp; Proposed Journal Legs</strong>
+          <table style="margin-top:6px;">
+            <thead><tr><th>Account</th><th class="num">Debit (Rs)</th><th class="num">Credit (Rs)</th></tr></thead>
+            <tbody>
+              ${p.proposed_legs.map(l => `
+                <tr>
+                  <td>${esc(l.account)}</td>
+                  <td class="num">${l.debit_inr ? l.debit_inr.toFixed(2) : ""}</td>
+                  <td class="num">${l.credit_inr ? l.credit_inr.toFixed(2) : ""}</td>
+                </tr>`).join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>` : ""}
+
+    <details open style="margin-bottom:10px;">
+      <summary style="cursor:pointer;font-weight:600;font-size:13px;margin-bottom:8px;">SIE Specialist Pipeline Trace (${p.sie_trace.length} live SIE calls)</summary>
+      ${p.sie_trace.map(s => `
+        <div class="trace-step">
+          <div>
+            <strong>${esc(s.stage)}</strong> <span class="model">${esc(s.model)}</span>
+            <div style="color:var(--muted);margin-top:2px;">${esc(s.summary)}</div>
+          </div>
+          <span class="badge">${s.latency_ms} ms</span>
+        </div>`).join("")}
+    </details>
+
+    <details style="margin-bottom:10px;">
+      <summary style="cursor:pointer;font-weight:600;font-size:13px;">Structured JSON Output (Full Audit Payload)</summary>
+      <pre>${esc(JSON.stringify(p, null, 2))}</pre>
+    </details>
+
+    ${p.tally_xml ? `
+      <details>
+        <summary style="cursor:pointer;font-weight:600;font-size:13px;">TallyPrime Import-Ready XML Voucher</summary>
+        <pre>${esc(p.tally_xml)}</pre>
+      </details>` : ""}
+  `;
+}
+
+function renderProof() {
+  const tb = STATE.trial_balance;
+  document.getElementById("proofPanel").innerHTML = `
+    <div class="row" style="margin-bottom:10px;">
+      <span class="pill ${tb.balanced ? 'ok' : 'err'}">Vouchers Posted: ${tb.vouchers_posted} · Diff: ${tb.difference_paise} paise</span>
+      <span class="pill ${tb.mass_balance_summary_kg.reconciled ? 'ok' : 'err'}">Raw Settled: ${tb.mass_balance_summary_kg.raw_settled_kg} kg = FG+Scrap+Loss: ${tb.mass_balance_summary_kg.finished_plus_scrap_plus_loss_kg} kg</span>
+    </div>
+    ${tb.accounts.length ? `
+      <table>
+        <thead><tr><th>Ledger Account</th><th class="num">Total Debit (Rs)</th><th class="num">Total Credit (Rs)</th></tr></thead>
+        <tbody>
+          ${tb.accounts.map(a => `<tr><td>${esc(a.account)}</td><td class="num">${a.debit_inr.toFixed(2)}</td><td class="num">${a.credit_inr.toFixed(2)}</td></tr>`).join("")}
+          <tr style="font-weight:700;background:#0f172a;"><td>TOTAL</td><td class="num">${tb.total_debit_inr.toFixed(2)}</td><td class="num">${tb.total_credit_inr.toFixed(2)}</td></tr>
+        </tbody>
+      </table>` : `<p style="color:var(--muted);font-size:13px;">No vouchers posted yet. Run Case 1 or Case 4 and click <strong>Approve &amp; Post to Ledger</strong> to verify live Trial Balance &amp; Mass-Balance proofs.</p>`}
+  `;
+}
+
+async function runCase(caseId) {
+  BUSY = true; renderSidebar();
+  try {
+    const res = await fetch(`/api/demo/${caseId}`, { method: "POST" });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Request failed");
+    ACTIVE_PROPOSAL = data.proposal;
+    STATE = data.state;
+  } catch (e) {
+    alert("Error: " + e.message);
+  } finally {
+    BUSY = false; renderSidebar(); renderActiveProposal(); renderProof();
+  }
+}
+
+async function approve(pid) {
+  const res = await fetch(`/api/proposals/${pid}/approve`, { method: "POST" });
+  const data = await res.json();
+  if (!res.ok) return alert(data.detail || "Approval failed");
+  ACTIVE_PROPOSAL = data.proposal;
+  STATE = data.state;
+  renderSidebar(); renderActiveProposal(); renderProof();
+}
+
+async function reject(pid) {
+  const res = await fetch(`/api/proposals/${pid}/reject`, { method: "POST" });
+  const data = await res.json();
+  if (!res.ok) return alert(data.detail || "Reject failed");
+  ACTIVE_PROPOSAL = data.proposal;
+  STATE = data.state;
+  renderSidebar(); renderActiveProposal(); renderProof();
+}
+
+async function resetBook() {
+  const res = await fetch("/api/reset", { method: "POST" });
+  const data = await res.json();
+  STATE = data.state;
+  ACTIVE_PROPOSAL = null;
+  document.getElementById("activeProposalCard").innerHTML = `<h2>Active Settlement Decision &amp; SIE Trace</h2><p style="color:var(--muted);font-size:13px;">Book reset cleanly. Run any demo case on the left.</p>`;
+  renderSidebar(); renderProof();
+}
+
+function toggleCustomInput() {
+  const fmt = document.getElementById("customFmt").value;
+  document.getElementById("customText").style.display = fmt === "text" ? "block" : "none";
+  document.getElementById("customFile").style.display = fmt === "text" ? "none" : "block";
+}
+
+async function runCustom() {
+  const fmt = document.getElementById("customFmt").value;
+  const lang = document.getElementById("customLang").value;
+  const fd = new FormData();
+  fd.append("input_format", fmt);
+  if (lang) fd.append("hint_language", lang);
+  if (fmt === "text") {
+    fd.append("text_content", document.getElementById("customText").value);
+  } else {
+    const f = document.getElementById("customFile").files[0];
+    if (!f) return alert("Please pick a file first.");
+    fd.append("file", f);
+  }
+  BUSY = true; document.getElementById("customBtn").disabled = true;
+  try {
+    const res = await fetch("/api/upload", { method: "POST", body: fd });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Upload failed");
+    ACTIVE_PROPOSAL = data.proposal;
+    STATE = data.state;
+  } catch (e) {
+    alert("Error: " + e.message);
+  } finally {
+    BUSY = false; document.getElementById("customBtn").disabled = false;
+    renderSidebar(); renderActiveProposal(); renderProof();
+  }
+}
+
+fetchState();
+</script>
+</body>
+</html>
