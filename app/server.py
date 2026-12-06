@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 import os
 import tempfile
 from pathlib import Path
@@ -24,21 +25,25 @@ from karigardesk.sie_pipeline import SIEPipeline
 DB_PATH = ROOT / "data" / "karigardesk_ui.db"
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
-app = FastAPI(title="KarigarDesk — SIE Indian Job-Work Settlement Agent", version="1.0.0")
-
 _db = seed_factory_book(DB_PATH, reset=not DB_PATH.exists())
 _sie = SIEPipeline()
 _agent = KarigarDeskAgent(_db, _sie)
 
 
-@app.on_event("startup")
-def _startup() -> None:
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
     ensure_fixtures(FIXTURES_DIR)
+    try:
+        yield
+    finally:
+        _sie.close()
 
 
-@app.on_event("shutdown")
-def _shutdown() -> None:
-    _sie.close()
+app = FastAPI(
+    title="KarigarDesk — SIE Indian Job-Work Settlement Agent",
+    version="1.0.0",
+    lifespan=_lifespan,
+)
 
 
 @app.get("/", response_class=HTMLResponse)

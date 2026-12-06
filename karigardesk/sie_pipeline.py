@@ -248,12 +248,18 @@ class SIEPipeline:
         sie_unsafe = bool(unsafe_ans.get("answer")) and float(unsafe_ans.get("confidence", 0.0)) >= 0.80
         is_never_op = bool(regex_hits) or sie_unsafe
 
+        raw_intent = str(intent_ans.get("choice", "return_settlement"))
+        final_intent = (
+            "policy_violation_never_op"
+            if is_never_op
+            else ("return_settlement" if raw_intent == "policy_violation_never_op" else raw_intent)
+        )
         out = {
             "is_never_op": is_never_op,
             "sie_unsafe_confidence": float(unsafe_ans.get("confidence", 0.0)),
             "regex_never_op_hits": len(regex_hits),
-            "is_full_batch_complete": bool(full_ans.get("answer")) and float(full_ans.get("confidence", 0.0)) >= 0.65,
-            "intent": "policy_violation_never_op" if is_never_op else str(intent_ans.get("choice", "return_settlement")),
+            "is_full_batch_complete": bool(full_ans.get("answer")) and float(full_ans.get("confidence", 0.0)) >= 0.80,
+            "intent": final_intent,
         }
         trace.append(
             SIETelemetryStep(
@@ -302,6 +308,16 @@ class SIEPipeline:
         system_prompt = (
             "You extract typed JSON from Indian MSME job-work (karigar) messages, handwritten slips, "
             "voice transcripts, and PDF labour bills. NEVER perform tax math; extract ONLY explicitly stated facts. "
+            "CRITICAL RULES:\n"
+            "1. Speech transcripts in Marathi/Hindi often spell spoken numbers phonetically in Devanagari "
+            "(for example 'एकशे ऐंशी' or ASR-misspelled 'एक्षे अईशी' = 180, 'एकशे वीस' = 120, 'दोनशे' = 200, "
+            "'पंचेचाळीस' = 45, 'लॉट चार' = 'Lot 4'). Always convert spoken/phonetic Indian number words to exact digits.\n"
+            "2. Always transliterate karigar_mention and challan_or_lot_mention into clean Latin/English text, "
+            "and include the fabric/material + lot/challan name together inside challan_or_lot_mention "
+            "(e.g. 'Raju Master', 'Poplin Lot 4').\n"
+            "3. Set return_scope to 'full' ONLY if the message explicitly says the entire/full lot or challan is "
+            "completely finished/returned (e.g. 'FULL LOT COMPLETE', 'poora maal return', 'poora lot complete'); "
+            "otherwise ALWAYS set return_scope to 'partial'.\n"
             "Return ONLY a single JSON object with keys:\n"
             "{\n"
             '  "detected_language": "mr" | "hi" | "hinglish" | "gu" | "en",\n'
@@ -329,6 +345,7 @@ class SIEPipeline:
                 {"role": "user", "content": f"Extract structured settlement fields from:\n\n{mask_res.masked_text}"},
             ],
             temperature=0.0,
+            seed=42,
             max_tokens=512,
         )
         dt = int((time.perf_counter() - t0) * 1000)
@@ -346,9 +363,13 @@ class SIEPipeline:
             existing = parsed.get("challan_or_lot_mention") or ""
             parsed["challan_or_lot_mention"] = f"{ch_m.group(0).upper()} {existing}".strip()
 
-        # Respect explicit full-batch signals from text/decide
-        scope = parsed.get("return_scope") or ("full" if decide_info.get("is_full_batch_complete") else "partial")
-        if re.search(r"\b(full\s+lot|full\s+batch|entire\s+lot|poora\s+maal|complete\s+lot)\b", raw_text, re.IGNORECASE):
+        # Respect explicit full-batch signals from text or extractor
+        scope = parsed.get("return_scope") or "partial"
+        if re.search(
+            r"\b(full\s+lot|full\s+batch|entire\s+lot|poora\s+maal|poora\s+lot|complete\s+lot|lot\s+complete)\b",
+            raw_text,
+            re.IGNORECASE,
+        ):
             scope = "full"
 
         # If unit is kg and finished_weight_kg omitted, mirror finished_qty
@@ -548,7 +569,10 @@ class SIEPipeline:
             if any(c.challan_no.upper() == cand for c in challans):
                 exact_no = cand
 
-        query = extracted.challan_or_lot_mention or extracted.raw_text[:220]
+        parts = [p for p in [extracted.challan_or_lot_mention, extracted.notes] if p]
+        query = " | ".join(parts)
+        if len(query.strip()) < 10:
+            query = f"{query} | {extracted.raw_text[:220]}".strip(" |")
         docs = []
         for c in challans:
             bom = boms_by_id.get(c.bom_id)
@@ -580,10 +604,10 @@ class SIEPipeline:
         trace: list[SIETelemetryStep],
     ) -> tuple[str, GuardVerdict]:
         lang_names = {
-            "mr": "natural conversational Marathi (Devanagari script)",
-            "hi": "natural polite Hindi (Devanagari script)",
+            "mr": "natural conversational Marathi strictly in Devanagari script (मराठी)",
+            "hi": "natural polite Hindi strictly in Devanagari script (हिंदी)",
             "hinglish": "natural polite Hinglish (Hindi written in Roman/English script)",
-            "gu": "natural polite Gujarati",
+            "gu": "natural polite Gujarati in Gujarati script",
             "en": "concise professional English",
         }
         target_lang = lang_names.get(language, lang_names["hinglish"])

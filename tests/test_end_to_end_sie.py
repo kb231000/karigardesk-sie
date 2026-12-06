@@ -39,6 +39,8 @@ def test_five_cases_end_to_end_live_sie(tmp_path: Path):
         assert p1.decision == "AWAITING_APPROVAL"
         assert p1.karigar_resolution and p1.karigar_resolution.matched_id == "K-01"
         assert p1.challan_resolution and p1.challan_resolution.matched_id == "JWC-2026-041"
+        assert p1.extracted.finished_qty == 180.0
+        assert p1.tax_tds and p1.tax_tds.tds_rate_pct == 1.0 and p1.tax_tds.tds_amount_inr == 81.0
         assert p1.guard_verdict and p1.guard_verdict.safe is True
         posted1 = db.post_approved_settlement(p1)
         assert posted1.trial_balance_proof["balanced"] is True
