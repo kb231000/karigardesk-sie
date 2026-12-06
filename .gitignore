@@ -11,9 +11,7 @@ __pycache__/
 .pytest_cache/
 
 # Runtime databases & temp artifacts
-data/*.db
-data/*.db-wal
-data/*.db-shm
+data/
 *.log
 .DS_Store
 Thumbs.db

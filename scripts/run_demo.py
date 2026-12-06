@@ -1,4 +1,4 @@
-"""Run all 5 KarigarDesk demo cases end-to-end against live SIE Serverless."""
+"""Run all 12 extreme KarigarDesk demo cases + duplicate check live against SIE Serverless."""
 
 from __future__ import annotations
 
@@ -57,7 +57,7 @@ def main() -> None:
             print(f"  SIEGuard : {proposal.guard_verdict.label} ({proposal.guard_verdict.model})")
         print(f"  Reply({proposal.reply_language}): {proposal.reply_text}")
 
-        # Simulate human approval for eligible cases (Cases 1 and 4)
+        # Simulate human approval for eligible cases
         if proposal.decision == "AWAITING_APPROVAL":
             posted = db.post_approved_settlement(proposal)
             print(f"  APPROVED -> Voucher {posted.posted_voucher_no} | TrialBalance balanced={posted.trial_balance_proof['balanced']} | MassBalance reconciled={posted.trial_balance_proof['mass_balance_summary_kg']['reconciled']}")
@@ -65,13 +65,13 @@ def main() -> None:
 
         results.append(proposal.model_dump())
 
-    # Bonus: demonstrate SHA-256 duplicate protection by resending Case 4 PDF
+    # Bonus: demonstrate SHA-256 duplicate protection by resending Case 3A scanned PDF
     print("=" * 88)
-    print("RUNNING BONUS: Duplicate Resend of Case 4 PDF")
+    print("RUNNING BONUS: Duplicate Resend of Case 3A Scanned PDF")
     dup_prop = agent.process_submission(
         input_format="pdf",
-        source_name="case4_surat_gst_bill.pdf",
-        file_path=fixtures_dir / "case4_surat_gst_bill.pdf",
+        source_name="case3a_surat_scanned_bill.pdf",
+        file_path=fixtures_dir / "case3a_surat_scanned_bill.pdf",
         hint_language="hi",
     )
     print(f"  Decision : {dup_prop.decision} | Reasons: {dup_prop.decision_reasons}")

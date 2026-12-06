@@ -432,6 +432,24 @@ class JobWorkLedgerDB:
                 """
             )
 
+    def clear_all_data(self) -> None:
+        conn = self._connect()
+        try:
+            with conn:
+                for tbl in (
+                    "stock_movements",
+                    "journal_legs",
+                    "vouchers",
+                    "idempotency_keys",
+                    "proposals",
+                    "challans",
+                    "boms",
+                    "karigars",
+                ):
+                    conn.execute(f"DELETE FROM {tbl}")
+        finally:
+            conn.close()
+
     def upsert_karigar(self, k: Karigar) -> None:
         with self._connect() as conn:
             conn.execute(

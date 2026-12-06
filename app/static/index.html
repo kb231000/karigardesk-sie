@@ -56,6 +56,10 @@
       border-radius: 12px; padding: 16px; margin-bottom: 14px;
     }
     .card h2 { margin: 0 0 10px; font-size: 14px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); }
+    .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+    .tab { padding: 5px 10px; border-radius: 7px; font-size: 12px; font-weight: 600; background: #0f172a; border: 1px solid var(--border); color: var(--muted); cursor: pointer; }
+    .tab.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .thumb { width: 100%; max-height: 120px; object-fit: cover; border-radius: 7px; border: 1px solid var(--border); margin-bottom: 8px; cursor: pointer; }
     .case-item {
       border: 1px solid var(--border); background: var(--panel-2); border-radius: 10px;
       padding: 11px 12px; margin-bottom: 10px;
@@ -112,7 +116,8 @@
   <main>
     <section>
       <div class="card">
-        <h2>5 Live SIE Demo Cases</h2>
+        <h2>13 Extreme Live SIE Cases (Multi-Example per Format)</h2>
+        <div id="categoryTabs" class="tabs"></div>
         <div id="casesList"></div>
       </div>
 
@@ -159,6 +164,7 @@
 let STATE = null;
 let ACTIVE_PROPOSAL = null;
 let BUSY = false;
+let ACTIVE_TAB = "all";
 
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, m => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[m]));
@@ -196,17 +202,33 @@ function renderSidebar() {
   mbEl.className = "pill " + (mb.reconciled ? "ok" : "err");
   mbEl.textContent = `Mass Balance: ${mb.reconciled ? "RECONCILED" : "MISMATCH"} (${mb.raw_settled_kg} kg)`;
 
-  document.getElementById("casesList").innerHTML = STATE.demo_cases.map(c => `
+  const cats = [
+    ["all", `All (${STATE.demo_cases.length})`],
+    ["voice", "Voice (3)"],
+    ["photo", "Photos (4)"],
+    ["pdf", "Scanned PDFs (3)"],
+    ["text", "WhatsApp (3)"],
+  ];
+  document.getElementById("categoryTabs").innerHTML = cats.map(([k, lbl]) => `
+    <span class="tab ${ACTIVE_TAB === k ? 'active' : ''}" onclick="ACTIVE_TAB='${k}'; renderSidebar();">${lbl}</span>
+  `).join("");
+
+  const visible = ACTIVE_TAB === "all"
+    ? STATE.demo_cases
+    : STATE.demo_cases.filter(c => (c.category || c.input_format) === ACTIVE_TAB);
+
+  document.getElementById("casesList").innerHTML = visible.map(c => `
     <div class="case-item">
       <h3>${esc(c.title)}</h3>
       <p>${esc(c.subtitle)}</p>
+      ${c.input_format === "photo" ? `<a href="/api/fixtures/${c.filename}" target="_blank"><img class="thumb" src="/api/fixtures/${c.filename}" alt="${esc(c.title)}" /></a>` : ""}
       <div class="badges">${c.badges.map(b => `<span class="badge">${esc(b)}</span>`).join("")}</div>
       <div class="row">
         <button class="primary" ${BUSY ? "disabled" : ""} onclick="runCase('${c.id}')">
           ${BUSY ? '<span class="spinner"></span>Running...' : 'Run Live SIE'}
         </button>
-        ${c.input_format === "voice" ? `<audio controls src="/api/fixtures/${c.filename}" style="height:28px;max-width:180px;"></audio>` : ""}
-        ${c.input_format === "photo" || c.input_format === "pdf" ? `<a href="/api/fixtures/${c.filename}" target="_blank" style="color:var(--accent);font-size:12px;">Preview ${c.input_format.toUpperCase()}</a>` : ""}
+        ${c.input_format === "voice" ? `<audio controls src="/api/fixtures/${c.filename}" style="height:28px;max-width:190px;"></audio>` : ""}
+        ${c.input_format === "photo" || c.input_format === "pdf" ? `<a href="/api/fixtures/${c.filename}" target="_blank" style="color:var(--accent);font-size:12px;">Open ${c.input_format.toUpperCase()}</a>` : ""}
       </div>
     </div>
   `).join("");

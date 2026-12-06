@@ -11,9 +11,9 @@ from .models import BOMRecipe, JobWorkChallan, Karigar
 
 def seed_factory_book(db_path: str | Path, reset: bool = True) -> JobWorkLedgerDB:
     p = Path(db_path)
-    if reset and p.exists():
-        p.unlink()
     db = JobWorkLedgerDB(p)
+    if reset:
+        db.clear_all_data()
 
     karigars = [
         Karigar(
@@ -67,6 +67,19 @@ def seed_factory_book(db_path: str | Path, reset: bool = True) -> JobWorkLedgerD
             state_code="24",
             gst_registered=True,
             fy_paid_before_inr=112000.0,
+        ),
+        Karigar(
+            id="K-05",
+            legal_name="Naganna Raajaa Silk Industries",
+            aliases=["Naganna Raajaa", "Naganna Silk Erode", "Sathyamangalam Silk", "Karunakaran Silk"],
+            trade_specialty="Erode Raw Silk Reeling & Handloom Job-Work (Tamil Nadu)",
+            phone="+919629588189",
+            language="en",
+            pan="DCRPK0145Q",  # 4th char 'P' = Individual -> 1% TDS u/s 194C
+            gstin="33DCRPK0145Q1Z5",  # Tamil Nadu (State 33)
+            state_code="33",
+            gst_registered=True,
+            fy_paid_before_inr=88000.0,  # Crosses Rs 1L FY threshold with Rs 28,047 bill!
         ),
     ]
 
@@ -127,6 +140,20 @@ def seed_factory_book(db_path: str | Path, reset: bool = True) -> JobWorkLedgerD
             default_gst_rate=12.0,
             default_labour_rate=220.0,
         ),
+        BOMRecipe(
+            id="BOM-RAW-SILK",
+            name="Erode Handloom Raw Silk Reeling (HSN 5002)",
+            raw_material_name="Raw Silk Cocoon Yarn Lot",
+            raw_rate_per_kg=5550.0,
+            finished_item_name="Reeled Handloom Raw Silk",
+            finished_unit="kg",
+            finished_kg_per_unit=1.0,
+            raw_kg_per_unit=1.03,
+            allowed_loss_pct=3.5,
+            sac_code="5002",
+            default_gst_rate=0.0,  # Nil-rated handloom raw silk
+            default_labour_rate=5550.0,
+        ),
     ]
 
     today = date.today()
@@ -172,6 +199,24 @@ def seed_factory_book(db_path: str | Path, reset: bool = True) -> JobWorkLedgerD
             lot_label="Surat Zari Festive Lot Z-09 (Maroon)",
             issue_date=(today - timedelta(days=352)).isoformat(),
             issued_raw_kg=132.0,
+        ),
+        # Deliberately 382 days old -> GST Section 143 BREACHED (>365 days -> deemed supply!)
+        JobWorkChallan(
+            challan_no="JWC-2025-011",
+            karigar_id="K-04",
+            bom_id="BOM-ZARI-SAREE",
+            lot_label="Surat Zari Bridal Lot Z-02 (Gold)",
+            issue_date=(today - timedelta(days=382)).isoformat(),
+            issued_raw_kg=99.0,
+        ),
+        # Matched to real-world internet handwritten Erode raw-silk invoice (5.053 kg returned)
+        JobWorkChallan(
+            challan_no="JWC-2026-061",
+            karigar_id="K-05",
+            bom_id="BOM-RAW-SILK",
+            lot_label="Erode Raw Silk Handloom Lot S-152 (HSN 5002)",
+            issue_date=(today - timedelta(days=21)).isoformat(),
+            issued_raw_kg=5.20,
         ),
     ]
 

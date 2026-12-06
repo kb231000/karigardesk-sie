@@ -26,6 +26,8 @@ DB_PATH = ROOT / "data" / "karigardesk_ui.db"
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 _db = seed_factory_book(DB_PATH, reset=not DB_PATH.exists())
+if len(_db.list_challans()) < 7:
+    _db = seed_factory_book(DB_PATH, reset=True)
 _sie = SIEPipeline()
 _agent = KarigarDeskAgent(_db, _sie)
 

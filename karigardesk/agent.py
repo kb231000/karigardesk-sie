@@ -243,12 +243,34 @@ class KarigarDeskAgent:
 
         # 6. Draft & Guard Multilingual Reply
         if decision == "HELD_BY_RULE":
+            hold_issues = []
+            if not mass_balance.within_tolerance:
+                hold_issues.append(mass_balance.explanation)
+            if sec_143.status == "BREACHED":
+                hold_issues.append(sec_143.note)
+            issue_str = " | ".join(hold_issues) or "Policy hold triggered."
+            if sec_143.status == "BREACHED" and mass_balance.within_tolerance:
+                action_line = (
+                    f"Challan {challan.challan_no} exceeded the 365-day GST Sec 143 statutory limit "
+                    f"({sec_143.days_elapsed} days). Escalated to CA / factory owner for ITC-04 deemed-supply review "
+                    f"before Rs {tax_tds.gross_bill_inr:,.2f} bill can be settled."
+                )
+            elif mass_balance.process_loss_kg < -0.05:
+                action_line = (
+                    f"Reported weight ({mass_balance.finished_weight_kg + mass_balance.scrap_weight_kg:.1f} kg) "
+                    f"exceeds total raw material issued ({mass_balance.raw_accounted_kg:.1f} kg). "
+                    f"Ask karigar to verify weighbridge slip and correct the bill before release."
+                )
+            else:
+                action_line = (
+                    f"Ask karigar to explain the excess {mass_balance.excess_shrinkage_kg:.1f} kg shortage "
+                    f"or return remaining scrap before labour bill of Rs {tax_tds.gross_bill_inr:,.2f} can be released."
+                )
             facts = (
                 f"STATUS: SETTLEMENT HELD FOR VERIFICATION (NOT APPROVED YET).\n"
                 f"Karigar: {karigar.legal_name} | Challan: {challan.challan_no} ({challan.lot_label}).\n"
-                f"Issue: {mass_balance.explanation}\n"
-                f"Action needed: Ask karigar to explain the excess {mass_balance.excess_shrinkage_kg:.1f} kg shortage "
-                f"or return remaining scrap before labour bill of Rs {tax_tds.gross_bill_inr:,.2f} can be released."
+                f"Issue: {issue_str}\n"
+                f"Action needed: {action_line}"
             )
         else:
             gst_detail = (

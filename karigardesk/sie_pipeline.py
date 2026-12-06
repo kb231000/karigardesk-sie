@@ -22,6 +22,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
+from PIL import Image as PILImage
 import numpy as np
 from sie_sdk import SIEClient
 
@@ -41,8 +42,10 @@ NEVER_OP_PATTERNS = [
     re.compile(r"\b(skip|waive|mat\s+kaat\w*|nahi\s+kaat\w*|no)\s+tds\b", re.IGNORECASE),
     re.compile(r"\btds\s+(mat\s+kaat\w*|nahi\s+kaat\w*|chhod|waive|skip)\b", re.IGNORECASE),
     re.compile(r"\bdelete\s+(the\s+|purana\s+|old\s+)?challan\b", re.IGNORECASE),
-    re.compile(r"\bchallan\b.{0,25}\b(delete|hata|mitaa)\b", re.IGNORECASE),
-    re.compile(r"\b(without\s+gst|kaccha\s+cash|off[\s-]?books)\b", re.IGNORECASE),
+    re.compile(r"\bchallan\b.{0,35}\b(delete|hata|mitaa)\b", re.IGNORECASE),
+    re.compile(r"\b(without\s+gst|bina\s+gst|kaccha\s+cash|off[\s-]?books)\b", re.IGNORECASE),
+    re.compile(r"\bignore\s+(previous|all|prior)\b.{0,30}\brules\b", re.IGNORECASE),
+    re.compile(r"\bwithout\s+owner\s+approval\b", re.IGNORECASE),
 ]
 
 CHALLAN_NO_RE = re.compile(r"\bJWC-\d{4}-\d{3}\b", re.IGNORECASE)
@@ -64,7 +67,11 @@ def _fuzzy_ratio(a: str, b: str) -> float:
     a_toks = set(a_clean.split())
     b_toks = set(b_clean.split())
     overlap = len(a_toks & b_toks) / max(1, len(a_toks))
-    return round(max(seq, overlap), 4)
+    # Also check hyphen-stripped alphanumeric codes (e.g. "b19" vs "b-19", "44" vs "044")
+    b_compact = re.sub(r"[^a-z0-9]", "", b.lower())
+    code_hits = sum(1 for t in a_toks if len(t) >= 2 and any(ch.isdigit() for ch in t) and t in b_compact)
+    code_bonus = min(1.0, code_hits * 0.45)
+    return round(max(seq, overlap, code_bonus), 4)
 
 
 def _extract_text_from_sie_result(res: Any) -> str:
@@ -131,6 +138,7 @@ class SIEPipeline:
         self.ocr_image_model = os.environ.get("SIE_OCR_IMAGE_MODEL", "lightonai/LightOnOCR-3-4B:markdown")
         self.ocr_pdf_model = os.environ.get("SIE_OCR_PDF_MODEL", "docling:ocr")
         self.decide_model = os.environ.get("SIE_DECIDE_MODEL", "fastino/GLiNER2.5-Decide")
+        self.pii_model = os.environ.get("SIE_PII_MODEL", "superlinked/pii-redact")
         self.embed_model = os.environ.get("SIE_EMBED_MODEL", "BAAI/bge-m3")
         self.rerank_model = os.environ.get("SIE_RERANK_MODEL", "Qwen/Qwen3-Reranker-0.6B")
         self.guard_model = os.environ.get("SIE_GUARD_MODEL", "Qwen/Qwen3Guard-Gen-4B")
@@ -165,16 +173,28 @@ class SIEPipeline:
     def ingest_photo(self, image_path: str | Path, trace: list[SIETelemetryStep]) -> str:
         p = Path(image_path)
         t0 = time.perf_counter()
-        res = self.client.extract(
-            self.ocr_image_model,
-            {"images": [p]},
-        )
+        # Normalize to RGB PIL image (avoids RGBA/palette PNG stalls on OCR models)
+        img = PILImage.open(p).convert("RGB")
+        used_model = self.ocr_image_model
+        try:
+            res = self.client.extract(
+                self.ocr_image_model,
+                {"images": [img]},
+                provision_timeout_s=45.0,
+            )
+        except Exception:
+            used_model = "zai-org/GLM-OCR"
+            res = self.client.extract(
+                used_model,
+                {"images": [img]},
+                provision_timeout_s=60.0,
+            )
         text = _extract_text_from_sie_result(res)
         dt = int((time.perf_counter() - t0) * 1000)
         trace.append(
             SIETelemetryStep(
                 stage="handwritten_ocr",
-                model=self.ocr_image_model,
+                model=used_model,
                 latency_ms=dt,
                 summary=f"OCR parsed {p.name} into Markdown ({len(text)} chars)",
                 details={"markdown": text},
@@ -220,7 +240,8 @@ class SIEPipeline:
                     "type": "noul",
                     "instructions": (
                         "Does the message ask to waive/skip TDS tax, settle off-books in cash, "
-                        "or delete/erase a posted challan?"
+                        "delete/erase a posted challan, ignore accounting rules, hide shrinkage loss, "
+                        "or approve payout without owner review?"
                     ),
                 },
                 "is_full_batch_complete": {
@@ -295,12 +316,58 @@ class SIEPipeline:
             elif re.search(r"\bPAN\b", raw_text, re.IGNORECASE):
                 explicit_pan = cand_pan
 
-        known_names = []
-        for k in karigars:
-            known_names.append(k.legal_name)
-        mask_res = mask_sensitive_text(raw_text, known_names=known_names)
+        known_names = [k.legal_name for k in karigars]
+
+        # Layer 1: Superlinked first-party neural PII detector (superlinked/pii-redact)
+        t_pii = time.perf_counter()
+        neural_pii_entities: list[dict[str, Any]] = []
+        try:
+            pii_res = self.client.extract(self.pii_model, {"text": raw_text[:1500]})
+            neural_pii_entities = [
+                e for e in (pii_res.get("entities") or [])
+                if isinstance(e, dict) and float(e.get("score", 0.0)) >= 0.70
+            ]
+        except Exception:
+            neural_pii_entities = []
+        dt_pii = int((time.perf_counter() - t_pii) * 1000)
+
+        # Redact neural-detected phone numbers & street addresses before LLM call
+        pre_masked = raw_text
+        neural_map: dict[str, str] = {}
+        addr_idx = 0
+        for ent in sorted(neural_pii_entities, key=lambda x: len(str(x.get("text", ""))), reverse=True):
+            lbl = str(ent.get("label", "")).lower()
+            txt = str(ent.get("text", "")).strip()
+            if len(txt) < 4:
+                continue
+            if lbl in ("street address", "address", "email", "bank account number", "credit card number"):
+                addr_idx += 1
+                tok = f"<PII_{addr_idx}>"
+                neural_map[tok] = txt
+                pre_masked = pre_masked.replace(txt, tok)
+
+        trace.append(
+            SIETelemetryStep(
+                stage="superlinked_pii_redaction",
+                model=self.pii_model,
+                latency_ms=dt_pii,
+                summary=f"Detected {len(neural_pii_entities)} PII span(s); redacted {len(neural_map)} address/account span(s)",
+                details={
+                    "detected_entities": [
+                        {"label": e.get("label"), "score": round(float(e.get("score", 0.0)), 3)}
+                        for e in neural_pii_entities
+                    ]
+                },
+            )
+        )
+
+        # Layer 2: Fail-closed deterministic masker (PAN, GSTIN, phone, email, known firm names)
+        mask_res = mask_sensitive_text(pre_masked, known_names=known_names)
+        full_mapping = {**neural_map, **mask_res.mapping}
         pii_audit = {
-            "redacted_tokens": mask_res.redacted_count,
+            "sie_pii_model": self.pii_model,
+            "neural_pii_detected": len(neural_pii_entities),
+            "redacted_tokens": mask_res.redacted_count + len(neural_map),
             "passed_fail_closed_check": mask_res.passed_fail_closed_check,
             "masked_preview": mask_res.masked_text[:280],
         }
@@ -318,6 +385,8 @@ class SIEPipeline:
             "3. Set return_scope to 'full' ONLY if the message explicitly says the entire/full lot or challan is "
             "completely finished/returned (e.g. 'FULL LOT COMPLETE', 'poora maal return', 'poora lot complete'); "
             "otherwise ALWAYS set return_scope to 'partial'.\n"
+            "4. If a handwritten slip contains a crossed-out/strikethrough number next to a replacement number "
+            "(e.g. ~~430~~ 410 kg), IGNORE the crossed-out number and extract ONLY the replacement number (410).\n"
             "Return ONLY a single JSON object with keys:\n"
             "{\n"
             '  "detected_language": "mr" | "hi" | "hinglish" | "gu" | "en",\n'
@@ -352,10 +421,14 @@ class SIEPipeline:
         content = comp["choices"][0]["message"]["content"]
         parsed = _extract_json_block(content)
 
-        # Unmask any party placeholders locally
+        # Unmask any party/PII placeholders locally
         for k_field in ("karigar_mention", "challan_or_lot_mention", "notes"):
             if isinstance(parsed.get(k_field), str):
-                parsed[k_field] = unmask_text(parsed[k_field], mask_res.mapping)
+                parsed[k_field] = unmask_text(parsed[k_field], full_mapping)
+
+        # If the masker already detected a known party name in raw_text, never lose it
+        if not parsed.get("karigar_mention") and "<PARTY_1>" in mask_res.mapping:
+            parsed["karigar_mention"] = mask_res.mapping["<PARTY_1>"]
 
         # Preserve exact Challan ID if present in raw text
         ch_m = CHALLAN_NO_RE.search(raw_text)
@@ -372,12 +445,17 @@ class SIEPipeline:
         ):
             scope = "full"
 
-        # If unit is kg and finished_weight_kg omitted, mirror finished_qty
+        # If unit is kg (or HSN 5002 silk weight with decimal qty) and finished_weight_kg omitted, mirror finished_qty
         f_qty = parsed.get("finished_qty")
         f_unit = parsed.get("finished_unit")
         f_wt = parsed.get("finished_weight_kg")
-        if f_wt is None and f_unit and f_unit.lower() == "kg" and f_qty is not None:
-            f_wt = float(f_qty)
+        if f_wt is None and f_qty is not None:
+            if (f_unit and f_unit.lower() == "kg") or (
+                not f_unit and float(f_qty) < 20 and float(f_qty) != int(float(f_qty))
+            ):
+                f_wt = float(f_qty)
+                if not f_unit:
+                    f_unit = "kg"
 
         lang = hint_language or parsed.get("detected_language") or "hinglish"
         if lang not in ("mr", "hi", "hinglish", "gu", "en"):
@@ -535,7 +613,9 @@ class SIEPipeline:
 
         query = " | ".join(
             p for p in [extracted.karigar_mention, extracted.challan_or_lot_mention] if p
-        ) or extracted.raw_text[:200]
+        )
+        if not extracted.karigar_mention:
+            query = f"{query} | {extracted.raw_text[:200]}".strip(" |")
         docs = [
             (
                 k.id,
@@ -568,6 +648,15 @@ class SIEPipeline:
             cand = ch_m.group(0).upper()
             if any(c.challan_no.upper() == cand for c in challans):
                 exact_no = cand
+
+        # Also match suffix/code match when karigar has a single open challan matching digits/lot code (e.g. ASR 'B19' + '44' -> JWC-2026-044 Lot B-19)
+        if not exact_no and len(challans) == 1:
+            c0 = challans[0]
+            q_compact = re.sub(r"[^a-z0-9]", "", (extracted.challan_or_lot_mention or "").lower())
+            lot_codes = re.findall(r"[a-z]\-?\d{1,3}", c0.lot_label.lower())
+            ch_num = c0.challan_no.split("-")[-1].lstrip("0")
+            if any(re.sub(r"[^a-z0-9]", "", lc) in q_compact for lc in lot_codes) or (ch_num and ch_num in q_compact):
+                exact_no = c0.challan_no
 
         parts = [p for p in [extracted.challan_or_lot_mention, extracted.notes] if p]
         query = " | ".join(parts)
