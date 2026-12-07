@@ -270,7 +270,7 @@ function renderActiveProposal() {
           <div style="font-size:11.5px;margin-bottom:5px;">
             <div class="row" style="justify-content:space-between;">
               <span>${esc(c.label)}</span>
-              <span style="font-family:var(--mono)">comb=${c.combined_score.toFixed(2)} (rerank=${c.rerank_score.toFixed(2)}, emb=${c.embed_score.toFixed(2)})</span>
+              <span style="font-family:var(--mono)">comb=${c.combined_score.toFixed(2)} (rerank=${c.rerank_score.toFixed(2)}, dense=${c.embed_score.toFixed(2)}, sparse=${(c.sparse_score ?? 0).toFixed(2)})</span>
             </div>
             <div class="bar-wrap"><div class="bar-fill" style="width:${Math.min(100, Math.round(c.combined_score*100))}%"></div></div>
           </div>
@@ -297,15 +297,16 @@ function renderActiveProposal() {
 
     <div class="grid-2" style="margin-bottom:12px;">
       <div style="background:var(--panel-2);padding:12px;border-radius:10px;border:1px solid var(--border);">
-        <strong style="font-size:12px;color:var(--muted);text-transform:uppercase;">Outgoing Reply (${esc(p.reply_language)}) · SIE Guard</strong>
+        <strong style="font-size:12px;color:var(--muted);text-transform:uppercase;">Outgoing Reply (${esc(p.reply_language)}) · Dual SIE Guards</strong>
         <div class="row" style="margin:6px 0 8px;">
-          ${p.guard_verdict ? `<span class="pill ${p.guard_verdict.safe ? 'ok' : 'err'}">${esc(p.guard_verdict.model)}: ${esc(p.guard_verdict.label)}</span>` : ""}
+          ${p.input_guard_verdict ? `<span class="pill ${p.input_guard_verdict.safe ? 'ok' : 'err'}">In · ${esc(p.input_guard_verdict.model)}: ${esc(p.input_guard_verdict.label)}</span>` : ""}
+          ${p.guard_verdict ? `<span class="pill ${p.guard_verdict.safe ? 'ok' : 'err'}">Out · ${esc(p.guard_verdict.model)}: ${esc(p.guard_verdict.label)}</span>` : ""}
         </div>
         <div class="reply-box">${esc(p.reply_text)}</div>
       </div>
 
       <div style="background:var(--panel-2);padding:12px;border-radius:10px;border:1px solid var(--border);">
-        <strong style="font-size:12px;color:var(--muted);text-transform:uppercase;">Entity Matching (BGE-M3 + Qwen3-Reranker Margin Gate)</strong>
+        <strong style="font-size:12px;color:var(--muted);text-transform:uppercase;">Entity Matching (BGE-M3 Dense+Sparse + Qwen3-Reranker Margin Gate)</strong>
         <div style="margin-top:8px;">
           ${renderCandidates("Karigar Match", p.karigar_resolution)}
           ${renderCandidates("Challan / Lot Match", p.challan_resolution)}

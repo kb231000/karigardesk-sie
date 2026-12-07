@@ -74,6 +74,7 @@ class MatchCandidate(BaseModel):
     id: str
     label: str
     embed_score: float
+    sparse_score: float = 0.0
     rerank_score: float
     fuzzy_score: float
     combined_score: float
@@ -174,6 +175,7 @@ class SettlementProposal(BaseModel):
     proposed_legs: list[JournalLeg] = Field(default_factory=list)
     reply_language: str = "hinglish"
     reply_text: str = ""
+    input_guard_verdict: GuardVerdict | None = None
     guard_verdict: GuardVerdict | None = None
     pii_mask_audit: dict[str, Any] = Field(default_factory=dict)
     sie_trace: list[SIETelemetryStep] = Field(default_factory=list)

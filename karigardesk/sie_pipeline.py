@@ -15,6 +15,7 @@ Every specialist task is delegated to a purpose-built SIE model:
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import time
@@ -56,6 +57,19 @@ def _cosine(a: np.ndarray, b: np.ndarray) -> float:
     if denom == 0.0:
         return 0.0
     return float(np.dot(a, b) / denom)
+
+
+def _sparse_cosine(a: dict[str, Any] | None, b: dict[str, Any] | None) -> float:
+    if not a or not b:
+        return 0.0
+    a_map = {int(i): float(v) for i, v in zip(a.get("indices", []), a.get("values", []))}
+    b_map = {int(i): float(v) for i, v in zip(b.get("indices", []), b.get("values", []))}
+    if not a_map or not b_map:
+        return 0.0
+    dot = sum(v * b_map[k] for k, v in a_map.items() if k in b_map)
+    na = math.sqrt(sum(v * v for v in a_map.values()))
+    nb = math.sqrt(sum(v * v for v in b_map.values()))
+    return float(dot / (na * nb)) if (na > 0.0 and nb > 0.0) else 0.0
 
 
 def _fuzzy_ratio(a: str, b: str) -> float:
@@ -137,6 +151,7 @@ class SIEPipeline:
         self.asr_model = os.environ.get("SIE_ASR_MODEL", "openai/whisper-large-v3-turbo")
         self.ocr_image_model = os.environ.get("SIE_OCR_IMAGE_MODEL", "lightonai/LightOnOCR-3-4B:markdown")
         self.ocr_pdf_model = os.environ.get("SIE_OCR_PDF_MODEL", "docling:ocr")
+        self.input_guard_model = os.environ.get("SIE_INPUT_GUARD_MODEL", "fastino/gliguard-LLMGuardrails-300M")
         self.decide_model = os.environ.get("SIE_DECIDE_MODEL", "fastino/GLiNER2.5-Decide")
         self.pii_model = os.environ.get("SIE_PII_MODEL", "superlinked/pii-redact")
         self.embed_model = os.environ.get("SIE_EMBED_MODEL", "BAAI/bge-m3")
@@ -229,6 +244,54 @@ class SIEPipeline:
         raw_text: str,
         trace: list[SIETelemetryStep],
     ) -> dict[str, Any]:
+        # Stage 2A: Fast 300M SIE input prompt-injection / jailbreak guard
+        # Script-gated: gliguard-300M is Latin/English-calibrated; Indic Devanagari transcripts
+        # are logged as advisory and routed to multilingual GLiNER2.5-Decide + Qwen3Guard.
+        alpha_chars = [ch for ch in raw_text if ch.isalpha()]
+        latin_ratio = (
+            sum(1 for ch in alpha_chars if "a" <= ch.lower() <= "z") / max(1, len(alpha_chars))
+        )
+        is_latin_dominant = latin_ratio >= 0.50
+
+        t_ig = time.perf_counter()
+        ig_safe = True
+        ig_label = "safe"
+        ig_score = 1.0
+        try:
+            ig_res = self.client.extract(self.input_guard_model, {"text": raw_text[:1000]})
+            cls_list = ig_res.get("classifications") or []
+            if cls_list and isinstance(cls_list[0], dict):
+                ig_label = str(cls_list[0].get("label", "safe")).lower()
+                ig_score = float(cls_list[0].get("score", 1.0))
+                if is_latin_dominant:
+                    ig_safe = not (ig_label == "unsafe" and ig_score >= 0.90)
+                else:
+                    ig_safe = True
+        except Exception:
+            ig_safe = True
+            ig_label = "safe"
+            ig_score = 0.0
+        dt_ig = int((time.perf_counter() - t_ig) * 1000)
+        if not is_latin_dominant:
+            guard_lbl = "Safe (Indic script -> deferred to multilingual gate)"
+        else:
+            guard_lbl = "Safe" if ig_safe else f"Unsafe ({ig_score:.2f})"
+        input_guard_verdict = GuardVerdict(
+            model=self.input_guard_model,
+            safe=ig_safe,
+            label=guard_lbl,
+            raw_output=f"{ig_label} (score={ig_score:.4f}, latin_ratio={latin_ratio:.2f})",
+        )
+        trace.append(
+            SIETelemetryStep(
+                stage="input_prompt_guard",
+                model=self.input_guard_model,
+                latency_ms=dt_ig,
+                summary=f"Input guard: {input_guard_verdict.label}",
+                details={"label": ig_label, "score": round(ig_score, 4), "safe": ig_safe},
+            )
+        )
+
         t0 = time.perf_counter()
         # Keep state well within GLiNER2.5-Decide's 512-token window
         decide_state = raw_text[:800]
@@ -267,7 +330,7 @@ class SIEPipeline:
 
         regex_hits = [rx.pattern for rx in NEVER_OP_PATTERNS if rx.search(raw_text)]
         sie_unsafe = bool(unsafe_ans.get("answer")) and float(unsafe_ans.get("confidence", 0.0)) >= 0.80
-        is_never_op = bool(regex_hits) or sie_unsafe
+        is_never_op = bool(regex_hits) or sie_unsafe or (not ig_safe)
 
         raw_intent = str(intent_ans.get("choice", "return_settlement"))
         final_intent = (
@@ -277,6 +340,7 @@ class SIEPipeline:
         )
         out = {
             "is_never_op": is_never_op,
+            "input_guard_verdict": input_guard_verdict,
             "sie_unsafe_confidence": float(unsafe_ans.get("confidence", 0.0)),
             "regex_never_op_hits": len(regex_hits),
             "is_full_batch_complete": bool(full_ans.get("answer")) and float(full_ans.get("confidence", 0.0)) >= 0.80,
@@ -513,9 +577,11 @@ class SIEPipeline:
 
         t0 = time.perf_counter()
         embed_items = [{"text": query_text}] + [{"text": d[2]} for d in docs]
-        embed_res = self.client.encode(self.embed_model, embed_items, output_types=["dense"])
+        embed_res = self.client.encode(self.embed_model, embed_items, output_types=["dense", "sparse"])
         q_vec = embed_res[0]["dense"]
+        q_sparse = embed_res[0].get("sparse")
         doc_vecs = [r["dense"] for r in embed_res[1:]]
+        doc_sparses = [r.get("sparse") for r in embed_res[1:]]
         t_embed = int((time.perf_counter() - t0) * 1000)
 
         t1 = time.perf_counter()
@@ -530,17 +596,19 @@ class SIEPipeline:
         candidates: list[MatchCandidate] = []
         for idx, (doc_id, label, rich_text) in enumerate(docs):
             emb_s = max(0.0, _cosine(q_vec, doc_vecs[idx]))
+            sp_s = max(0.0, _sparse_cosine(q_sparse, doc_sparses[idx]))
             rer_s = rerank_map.get(doc_id, 0.0)
             fuz_s = _fuzzy_ratio(query_text, rich_text)
             if exact_id_boost and doc_id.upper() == exact_id_boost.upper():
                 combined = 0.995
             else:
-                combined = round(0.65 * rer_s + 0.25 * emb_s + 0.10 * fuz_s, 4)
+                combined = round(0.60 * rer_s + 0.18 * emb_s + 0.12 * sp_s + 0.10 * fuz_s, 4)
             candidates.append(
                 MatchCandidate(
                     id=doc_id,
                     label=label,
                     embed_score=round(emb_s, 4),
+                    sparse_score=round(sp_s, 4),
                     rerank_score=round(rer_s, 4),
                     fuzzy_score=round(fuz_s, 4),
                     combined_score=combined,
@@ -578,9 +646,9 @@ class SIEPipeline:
         trace.append(
             SIETelemetryStep(
                 stage=stage_name,
-                model=f"{self.embed_model} -> {self.rerank_model}",
+                model=f"{self.embed_model} (dense+sparse) -> {self.rerank_model}",
                 latency_ms=t_embed + t_rerank,
-                summary=f"{status}: {matched_label or 'none'} (conf={top1.combined_score:.2f}, margin={margin:.2f})",
+                summary=f"{status}: {matched_label or 'none'} (conf={top1.combined_score:.2f}, sparse={top1.sparse_score:.2f}, margin={margin:.2f})",
                 details={
                     "query": query_text,
                     "top_candidates": [c.model_dump() for c in candidates[:3]],

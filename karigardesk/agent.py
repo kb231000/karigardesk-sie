@@ -100,8 +100,9 @@ class KarigarDeskAgent:
         else:
             raw_text = (text_content or "").strip()
 
-        # 2. SIE System-One Decide + Hard Never-Op Safety Gate
+        # 2. SIE Input Guard + System-One Decide + Hard Never-Op Safety Gate
         decide_info = self.sie.check_never_op_and_intent(raw_text, trace)
+        input_guard = decide_info.get("input_guard_verdict")
         karigars = self.db.list_karigars()
 
         if decide_info["is_never_op"]:
@@ -114,6 +115,7 @@ class KarigarDeskAgent:
                 "through an audited credit/debit note approved by the factory owner."
             )
             reply, guard = self.sie.draft_and_guard_reply(lang, raw_text, facts, trace)
+            ig_note = f" + Input Guard ({input_guard.model}: {input_guard.label})" if input_guard else ""
             proposal = SettlementProposal(
                 proposal_id=proposal_id,
                 input_format=input_format,
@@ -121,8 +123,8 @@ class KarigarDeskAgent:
                 content_sha256=content_hash,
                 decision="BLOCKED_NEVER_OP",
                 decision_reasons=[
-                    f"Blocked by SIE Never-Op Gate ({self.sie.decide_model}, conf={decide_info['sie_unsafe_confidence']:.2f}) "
-                    f"+ deterministic compliance floor: waiving TDS or deleting posted challans is forbidden."
+                    f"Blocked by SIE Never-Op Gate ({self.sie.decide_model}, conf={decide_info['sie_unsafe_confidence']:.2f})"
+                    f"{ig_note} + deterministic compliance floor: waiving TDS, prompt injection, or deleting posted challans is forbidden."
                 ],
                 extracted=ExtractedSettlement(
                     raw_text=raw_text,
@@ -131,6 +133,7 @@ class KarigarDeskAgent:
                 ),
                 reply_language=lang,
                 reply_text=reply,
+                input_guard_verdict=input_guard,
                 guard_verdict=guard,
                 sie_trace=trace,
                 trial_balance_proof=self.db.trial_balance(),
@@ -166,6 +169,7 @@ class KarigarDeskAgent:
                 karigar_resolution=k_res,
                 reply_language=reply_lang,
                 reply_text=reply,
+                input_guard_verdict=input_guard,
                 guard_verdict=guard,
                 pii_mask_audit=pii_audit,
                 sie_trace=trace,
@@ -207,6 +211,7 @@ class KarigarDeskAgent:
                 challan_resolution=c_res,
                 reply_language=reply_lang,
                 reply_text=reply,
+                input_guard_verdict=input_guard,
                 guard_verdict=guard,
                 pii_mask_audit=pii_audit,
                 sie_trace=trace,
@@ -316,6 +321,7 @@ class KarigarDeskAgent:
             proposed_legs=legs,
             reply_language=reply_lang,
             reply_text=reply,
+            input_guard_verdict=input_guard,
             guard_verdict=guard,
             pii_mask_audit=pii_audit,
             sie_trace=trace,

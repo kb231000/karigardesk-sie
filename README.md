@@ -1,6 +1,6 @@
 Workflow: An Indian MSME factory owner/accountant settling outsourced *karigar* (job-work) batches — today done manually by cross-checking WhatsApp voice notes, handwritten return slips (*parchis*), PDF labour bills, BOM wastage norms, GST Section 143 return clocks, and TDS Section 194C rules in Tally.
 Input: 13 extreme multi-format inputs across 4 formats and 4 languages — fast Marathi & Hindi voice notes (`.wav`/`.mp3`, including Deepgram Flux natural voices), candid messy handwritten *parchi* photos & a real-world handwritten Tamil Nadu pink-book silk bill fetched from GitHub (`.jpg`/`.png`), skewed/stamped/speckled scanned GST PDFs (`.pdf`), and chaotic Hinglish/Hindi WhatsApp threads & prompt-injection attacks (`.txt`).
-Action: Runs 9 live specialist models on SIE Serverless (including Superlinked's first-party `superlinked/pii-redact`) to transcribe, OCR, redact PII, veto Never-Op compliance attacks, and resolve messy karigar/lot references with a calibrated reranker margin gate; deterministically audits physical mass-balance, GST splits, TDS §194C/§206AA, and GST §143 return clocks; holds excess shrinkage/anomalies or asks when ambiguous; pauses every money-committing write for human approval; posts balanced double-entry + stock vouchers; exports TallyPrime XML; and sends an SIE-guarded reply in the karigar's language.
+Action: Runs 10 live specialist models exclusively on SIE Serverless (including Superlinked's first-party `superlinked/pii-redact`, hybrid dense+sparse `BAAI/bge-m3`, and dual input+output SIE guardrails) to transcribe, OCR, redact PII, block prompt-injection & Never-Op compliance attacks, and resolve messy karigar/lot references with a calibrated reranker margin gate; deterministically audits physical mass-balance, GST splits, TDS §194C/§206AA, and GST §143 return clocks; holds excess shrinkage/anomalies or asks when ambiguous; pauses every money-committing write for human approval; posts balanced double-entry + stock vouchers; exports TallyPrime XML; and sends an SIE-guarded reply in the karigar's language.
 Proof: Every approved settlement emits structured JSON alongside two mathematically verified invariants — an exact-paisa Accounting Trial Balance (`ΣDr == ΣCr`, `difference_paise == 0`, `balanced: true`) and a Physical Mass-Balance (`Issued Raw kg == Finished kg + Scrap kg + Process Loss kg`, `reconciled: true`) — plus SHA-256 duplicate protection and Tally-compatible XML.
 
 Superlinked has permission to republish this project as an example.
@@ -25,21 +25,22 @@ Billions of dollars of Indian textiles (Surat, Bhiwandi, Ichalkaranji, Erode), g
 
 ---
 
-## 9 Live Specialist Models on SIE Serverless (Zero-Wrapper Design)
+## 10 Live Specialist Models on SIE Serverless (100% SIE API · Zero External LLM Calls)
 
-All perception, PII redaction, safety gating, retrieval, reranking, and guardrails run on **SIE Serverless** via `sie-sdk` (`SIEClient`) — while **all financial & stock math runs deterministically in exact paise** (LLMs never compute GST, TDS, or ledger balances):
+Every single runtime inference call — perception, input prompt guard, PII redaction, Never-Op decision, hybrid dense+sparse retrieval, cross-encoder reranking, structured extraction, multilingual reply drafting, and output guard — runs exclusively through `SIEClient("https://api.superlinked.com")` via `sie-sdk`. All financial & stock arithmetic runs deterministically in exact paise (LLMs never compute GST, TDS, or ledger balances):
 
 | Stage | SIE Serverless Model | SDK Primitive | Role |
 |---|---|---|---|
 | **1. Audio Transcription** | `openai/whisper-large-v3-turbo` | `client.extract` | Transcribes fast Marathi & Hindi voice notes |
 | **2. Handwritten Photo OCR** | `lightonai/LightOnOCR-3-4B:markdown` *(fallback: `zai-org/GLM-OCR`)* | `client.extract` | Parses grease-stained, chai-stained, torn-diary, and real wild pink-book handwritten bills |
 | **3. Scanned PDF OCR** | `docling:ocr` | `client.extract` | Extracts tables & margin notes from skewed, rubber-stamped, noisy scanned PDFs |
-| **4. First-Party PII Redaction** | **`superlinked/pii-redact`** *(Superlinked-authored)* | `client.extract` | Detects Indian person names, phone numbers & street addresses before generative extraction |
-| **5. Never-Op Policy Gate** | `fastino/GLiNER2.5-Decide` | `client.system_one` | Typed Yes/No veto blocking TDS waivers, off-books cash, challan deletion & prompt injection |
-| **6. Dense Multilingual Retrieval** | `BAAI/bge-m3` | `client.encode` | Embeds vernacular/noisy party & lot queries against open Karigar & Challan masters |
-| **7. Cross-Encoder Reranking** | `Qwen/Qwen3-Reranker-0.6B` | `client.score` | Reranks top candidates + calibrated **margin gate** (`top1 - top2 >= 0.10`) so ambiguous lots ask instead of guessing |
-| **8. Extraction & Multilingual Reply** | `Qwen/Qwen3.8-27B-FP8` | `client.chat_completions` | PII-masked typed JSON extraction & Marathi/Hindi/Hinglish/English replies using deterministic figures only |
-| **9. Outgoing Reply Guard** | `Qwen/Qwen3Guard-Gen-4B` | `client.chat_completions` | Screens every outgoing message (`Safe` / `Blocked`) before dispatch |
+| **4. Input Prompt-Injection Guard** | `fastino/gliguard-LLMGuardrails-300M` | `client.extract` | Sub-second 300M input guardrail blocking jailbreaks & prompt-injection attacks (`0.9995` on Case 4C) |
+| **5. Never-Op Policy Gate** | `fastino/GLiNER2.5-Decide` | `client.system_one` | Typed Yes/No veto blocking TDS waivers, off-books cash, challan deletion & shrinkage cover-ups |
+| **6. First-Party PII Redaction** | **`superlinked/pii-redact`** *(Superlinked-authored)* | `client.extract` | Detects Indian person names, phone numbers & street addresses before generative extraction |
+| **7. Hybrid Dense + Sparse Retrieval** | `BAAI/bge-m3` (`dense` + `sparse`) | `client.encode` | Single-call hybrid multilingual dense + lexical sparse matching for Indian lot, challan & HSN codes |
+| **8. Cross-Encoder Reranking** | `Qwen/Qwen3-Reranker-0.6B` | `client.score` | Reranks top candidates + calibrated **margin gate** (`top1 - top2 >= 0.10`) so ambiguous lots ask instead of guessing |
+| **9. Extraction & Multilingual Reply** | `Qwen/Qwen3.8-27B-FP8` | `client.chat_completions` | PII-masked typed JSON extraction & Marathi/Hindi/Hinglish/English replies using deterministic figures only |
+| **10. Outgoing Reply Guard** | `Qwen/Qwen3Guard-Gen-4B` | `client.chat_completions` | Screens every outgoing message (`Safe` / `Blocked`) before dispatch |
 
 ---
 
