@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>KarigarDesk — Pitch Deck · Superlinked × GeekRoom Infer-a-Thon</title>
+  <style>
+    :root {
+      --bg: #070a12;
+      --bar: rgba(15, 20, 34, 0.9);
+      --border: rgba(255, 255, 255, 0.12);
+      --text: #eef2ff;
+      --muted: #94a3b8;
+      --cobalt: #3b82f6;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: var(--bg); color: var(--text);
+      font-family: 'Segoe UI', system-ui, -apple-system, Inter, Roboto, sans-serif;
+      user-select: none;
+    }
+    .stage {
+      width: 100vw; height: calc(100vh - 58px);
+      display: flex; align-items: center; justify-content: center;
+      padding: 16px; position: relative;
+    }
+    .slide-img {
+      max-width: 100%; max-height: 100%;
+      width: auto; height: auto;
+      border-radius: 10px;
+      box-shadow: 0 24px 70px rgba(0, 0, 0, 0.65);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      display: block;
+    }
+    .nav-zone {
+      position: absolute; top: 0; bottom: 0; width: 18%;
+      cursor: pointer; z-index: 5;
+      display: flex; align-items: center;
+      opacity: 0; transition: opacity 0.18s ease;
+    }
+    .nav-zone:hover { opacity: 1; }
+    .nav-zone.prev { left: 0; justify-content: flex-start; padding-left: 22px; }
+    .nav-zone.next { right: 0; justify-content: flex-end; padding-right: 22px; }
+    .nav-circle {
+      width: 44px; height: 44px; border-radius: 50%;
+      background: rgba(15, 20, 34, 0.82); border: 1px solid var(--border);
+      color: #fff; font-size: 20px; display: flex; align-items: center; justify-content: center;
+      backdrop-filter: blur(8px);
+    }
+    .controls {
+      height: 58px; width: 100%;
+      background: var(--bar); border-top: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 22px; gap: 14px;
+    }
+    .brand { font-weight: 700; font-size: 14px; letter-spacing: 0.2px; display: flex; align-items: center; gap: 10px; }
+    .brand a { color: #93c5fd; text-decoration: none; font-weight: 600; font-size: 13px; }
+    .brand a:hover { text-decoration: underline; }
+    .mid { display: flex; align-items: center; gap: 10px; }
+    .dots { display: flex; gap: 6px; align-items: center; }
+    .dot {
+      width: 9px; height: 9px; border-radius: 99px; background: rgba(255,255,255,0.22);
+      cursor: pointer; transition: all 0.18s ease;
+    }
+    .dot.active { width: 24px; background: var(--cobalt); }
+    .counter { font-family: ui-monospace, Consolas, monospace; font-size: 13px; color: var(--muted); min-width: 52px; text-align: center; }
+    .actions { display: flex; gap: 8px; align-items: center; }
+    button, .btn-link {
+      background: rgba(255,255,255,0.07); border: 1px solid var(--border);
+      color: var(--text); border-radius: 7px; padding: 6px 12px;
+      font-size: 13px; font-weight: 600; cursor: pointer; text-decoration: none;
+    }
+    button:hover, .btn-link:hover { border-color: var(--cobalt); background: rgba(59,130,246,0.16); }
+    button:disabled { opacity: 0.35; cursor: not-allowed; }
+    @media (max-width: 720px) {
+      .brand span, .dots { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="stage" id="stage">
+    <div class="nav-zone prev" onclick="go(-1)" title="Previous slide (Left Arrow)">
+      <div class="nav-circle">&#8592;</div>
+    </div>
+    <img id="slideImg" class="slide-img" src="slides/slide_01.png" alt="KarigarDesk Pitch Slide" />
+    <div class="nav-zone next" onclick="go(1)" title="Next slide (Right Arrow / Space)">
+      <div class="nav-circle">&#8594;</div>
+    </div>
+  </div>
+
+  <div class="controls">
+    <div class="brand">
+      <span>KarigarDesk · Pitch Deck</span>
+      <a href="https://github.com/kb231000/karigardesk-sie" target="_blank" rel="noopener">GitHub Repo ↗</a>
+    </div>
+
+    <div class="mid">
+      <button id="prevBtn" onclick="go(-1)">← Prev</button>
+      <div class="dots" id="dots"></div>
+      <span class="counter" id="counter">1 / 9</span>
+      <button id="nextBtn" onclick="go(1)">Next →</button>
+    </div>
+
+    <div class="actions">
+      <a class="btn-link" href="KarigarDesk_Pitch_Deck.pdf" target="_blank" rel="noopener">PDF</a>
+      <button onclick="toggleFull()" title="Toggle Fullscreen (F)">Fullscreen</button>
+    </div>
+  </div>
+
+<script>
+const TOTAL = 9;
+let idx = 1;
+
+// Parse hash (#3) on load
+const initHash = parseInt((location.hash || "").replace("#", ""), 10);
+if (initHash >= 1 && initHash <= TOTAL) idx = initHash;
+
+// Preload all slides for 0ms transitions
+for (let i = 1; i <= TOTAL; i++) {
+  const im = new Image();
+  im.src = `slides/slide_${String(i).padStart(2, "0")}.png`;
+}
+
+function render() {
+  const num = String(idx).padStart(2, "0");
+  document.getElementById("slideImg").src = `slides/slide_${num}.png`;
+  document.getElementById("counter").textContent = `${idx} / ${TOTAL}`;
+  document.getElementById("prevBtn").disabled = idx <= 1;
+  document.getElementById("nextBtn").disabled = idx >= TOTAL;
+  history.replaceState(null, "", `#${idx}`);
+
+  const dotsEl = document.getElementById("dots");
+  dotsEl.innerHTML = "";
+  for (let i = 1; i <= TOTAL; i++) {
+    const d = document.createElement("div");
+    d.className = "dot" + (i === idx ? " active" : "");
+    d.title = `Slide ${i}`;
+    d.onclick = () => { idx = i; render(); };
+    dotsEl.appendChild(d);
+  }
+}
+
+function go(delta) {
+  const next = Math.max(1, Math.min(TOTAL, idx + delta));
+  if (next !== idx) { idx = next; render(); }
+}
+
+function toggleFull() {
+  if (!document.fullscreenElement) {
+    document.documentElement.requestFullscreen?.();
+  } else {
+    document.exitFullscreen?.();
+  }
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "ArrowRight" || e.key === " " || e.key === "PageDown") { e.preventDefault(); go(1); }
+  else if (e.key === "ArrowLeft" || e.key === "PageUp") { e.preventDefault(); go(-1); }
+  else if (e.key === "Home") { idx = 1; render(); }
+  else if (e.key === "End") { idx = TOTAL; render(); }
+  else if (e.key.toLowerCase() === "f") { toggleFull(); }
+});
+
+// Touch swipe support
+let touchX = null;
+document.getElementById("stage").addEventListener("touchstart", (e) => { touchX = e.changedTouches[0].clientX; });
+document.getElementById("stage").addEventListener("touchend", (e) => {
+  if (touchX === null) return;
+  const dx = e.changedTouches[0].clientX - touchX;
+  if (Math.abs(dx) > 40) go(dx < 0 ? 1 : -1);
+  touchX = null;
+});
+
+render();
+</script>
+</body>
+</html>
