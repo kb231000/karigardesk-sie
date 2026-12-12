@@ -169,7 +169,13 @@ tr.total { background:var(--soft); font-weight:600 }
 .recent .empty p,.recent .empty h3,.recent .empty .tile { margin:0 }
 .recent .empty .actions { margin-left:auto }
 .recent .empty p { font-size:13px; max-width:none }
-.settlements .entry,.settlements .listhead { grid-template-columns:minmax(200px,1fr) 15% 16% 22% 16px }
+.settlements .entry,.settlements .listhead { grid-template-columns:minmax(0,1fr) minmax(146px,17%) minmax(175px,25%) minmax(110px,15%) 16px }
+.settlements .record>span:last-child { min-width:0 }
+.settlements .entry .badge { justify-self:start }
+.settlements .entry .amount { font-size:14px }
+.settlements .entry .amount small,.outcome small { margin-top:2px }
+.outcome-total { display:flex; flex-wrap:wrap; gap:6px 16px; justify-content:space-between; padding:15px 23px; background:var(--soft); color:var(--muted); font-weight:500; border-top:1px solid var(--line) }
+.outcome-total strong { margin-left:10px; color:var(--ink); font-size:16px }
 .karigars .entry,.karigars .listhead { grid-template-columns:minmax(210px,1fr) 11% 10% 11% 13% 14% }
 .karigars .record b,.challans .record b { white-space:normal }
 .booklink { display:flex; justify-content:center; gap:26px; align-items:center; padding-top:21px; font-size:13px }
@@ -319,6 +325,17 @@ pre { font:12px/1.65 Consolas,monospace; padding:14px; max-height:340px; overflo
   .entry .record small { white-space:normal }
   .entry .num { font-size:12.5px }
 }
+@media(max-width:800px) {
+  .settlements .listhead,.settlements .entry>svg { display:none }
+  .settlements .entry { grid-template-columns:minmax(0,1fr) auto; gap:8px 14px; padding:13px 14px; border-top:1px solid var(--hair); border-bottom:0 }
+  .settlements .entry .record { grid-row:1; align-self:start }
+  .settlements .entry .badge { justify-self:end; align-self:start }
+  .settlements .entry .outcome { grid-row:2; font-size:12.5px }
+  .settlements .entry .amount { font-size:13px }
+  .settlements .entry small { font-size:11.5px }
+  .outcome-total { padding:12px 14px; font-size:12px }
+  .outcome-total strong { margin-left:4px; font-size:14px }
+}
 @media(max-width:680px) {
   :root { --gutter:15px; --gap:14px }
   header { gap:3px; padding-inline:10px }
@@ -340,10 +357,10 @@ pre { font:12px/1.65 Consolas,monospace; padding:14px; max-height:340px; overflo
   .panelhead { padding:17px 15px 13px }
   .panelbody { padding:0 15px 17px }
   .listhead { display:none }
-  .entry,.schedule .entry,.settlements .entry,.karigars .entry { grid-template-columns:minmax(0,1fr) auto; gap:4px 8px; padding:13px 14px; align-items:center; border-top:1px solid var(--hair); border-bottom:0 }
+  .entry,.schedule .entry,.karigars .entry { grid-template-columns:minmax(0,1fr) auto; gap:4px 8px; padding:13px 14px; align-items:center; border-top:1px solid var(--hair); border-bottom:0 }
   .entry .record { grid-row:1/3; gap:9px }
   .entry .avatar { width:30px; height:30px; font-size:11px }
-  .entry>svg,.entry .weight,.schedule .weight,.settlements .entry .sourceType { display:none }
+  .entry>svg,.entry .weight,.schedule .weight { display:none }
   .entry .record b,.schedule .entry .record b { font-size:13px; line-height:1.35 }
   .entry .record small,.schedule .entry .record small { font-size:11.5px; line-height:1.4 }
   .badge { font-size:11px; padding:3px 7px; gap:4px }

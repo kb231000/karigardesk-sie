@@ -1,20 +1,24 @@
 """Optional Chrome smoke test. Route every request to a temporary in-process test app."""
 
-from tests.helpers import pending
+import json
+from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.server import create_app
+from karigardesk.models import SettlementProposal
+from karigardesk.review import Correction, recalculate
+from tests.helpers import pending
 
 playwright = pytest.importorskip("playwright.sync_api")
 
 
-@pytest.mark.parametrize("width", [390, 1400])
-def test_workbench(tmp_path, width, monkeypatch):
+@contextmanager
+def workbench(tmp_path, width):
     app = create_app(tmp_path / "browser.db")
     with TestClient(app) as client, playwright.sync_playwright() as pw:
-        pending(app.state.db, rate=None)
         try:
             browser = pw.chromium.launch(channel="chrome", headless=True)
         except playwright.Error:
@@ -43,6 +47,17 @@ def test_workbench(tmp_path, width, monkeypatch):
             )
 
         page.route("http://testserver/**", route_to_test_app)
+        try:
+            yield app, client, page
+            assert not errors
+        finally:
+            browser.close()
+
+
+@pytest.mark.parametrize("width", [390, 1400])
+def test_workbench(tmp_path, width, monkeypatch):
+    with workbench(tmp_path, width) as (app, client, page):
+        pending(app.state.db, rate=None)
         page.goto("http://testserver/")
         page.get_by_role("heading", name="Overview").wait_for()
         assert page.locator(".schedule .entry").count() == 5
@@ -149,5 +164,70 @@ def test_workbench(tmp_path, width, monkeypatch):
         assert "47.0" in page.locator("#pastCorrections").inner_text()
         assert page.locator("[name=labour_rate_per_unit]").input_value() == ""
         assert app.state.db.trial_balance()["vouchers_posted"] == 1
-        assert not errors
-        browser.close()
+        go("overview")
+        assert "Unit rate corrected" in page.locator(".recent").inner_text()
+        assert "1 of 2 posted" in page.locator(".outcome-total").inner_text()
+        # The dashboard shows net payable, including GST and less withheld tax.
+        assert "8,798.40" in page.locator(".outcome-total").inner_text()
+
+
+def test_dashboard_outcomes_and_filtered_totals(tmp_path):
+    source = Path(__file__).resolve().parents[1] / "examples" / "demo_run_output.json"
+    cases = json.loads(source.read_text(encoding="utf-8"))["cases"]
+    with workbench(tmp_path, 1300) as (app, _, page):
+        db = app.state.db
+        for prefix, edits in [
+            ("case4a_", None),
+            ("case3b_", None),
+            ("case1a_", {"finished_qty": 180}),
+            ("case3a_", {}),
+            ("case2d_", {"claimed_labour_total": 28047}),
+        ]:
+            raw = next(c for c in cases if c["source_name"].startswith(prefix))
+            p = SettlementProposal.model_validate(raw)
+            if edits is not None:
+                p.decision = "AWAITING_APPROVAL"
+                p.posted_voucher_no = p.trial_balance_proof = p.tally_xml = None
+            db.save_proposal(p)
+            if edits:
+                p = recalculate(
+                    db,
+                    p,
+                    Correction(
+                        revision=0,
+                        challan_no=p.challan_resolution.matched_id,
+                        reason="Checked against original",
+                        **edits,
+                    ),
+                )
+            if edits is not None:
+                db.post_approved_settlement(p, confirm_pricing=True)
+
+        page.goto("http://testserver/")
+        panel = page.locator(".recent")
+        panel.wait_for()
+        assert panel.locator(".entry").count() == 5
+        for title, detail, amount in [
+            ("Cotton Grey", "Reply drafted", "—"),
+            ("Brass Rod", "45 kg excess", "—"),
+            ("Poplin", "118 → 180 pcs", "₹8,424.00"),
+            ("Surat", "Approved without edits", "₹40,480.00"),
+            ("Erode", "₹28,047", "₹27,766.53"),
+        ]:
+            row = panel.locator(".entry").filter(has_text=title)
+            assert detail in row.locator(".outcome").inner_text()
+            assert row.locator(".amount").inner_text().startswith(amount)
+        assert "3 of 5 posted" in panel.inner_text()
+        assert "₹76,670.53" in panel.locator(".outcome-total").inner_text()
+        for width in (1300, 801, 681, 390, 320):
+            page.set_viewport_size({"width": width, "height": 900})
+            assert panel.evaluate("e => e.scrollWidth <= e.clientWidth")
+        panel.locator(".entry").filter(has_text="Brass Rod").click()
+        page.get_by_text("Posting is on hold").wait_for()
+        assert not page.locator("#approve").count()
+        page.locator('.reviewtop a[href="#settlements"]').click()
+        page.locator("#filter").select_option("HELD_BY_RULE")
+        assert "₹0.00" in page.locator(".outcome-total").inner_text()
+        page.locator("#filter").select_option("APPROVED_AND_POSTED")
+        page.locator("#search").fill("Surat")
+        assert "₹40,480.00" in page.locator(".outcome-total").inner_text()

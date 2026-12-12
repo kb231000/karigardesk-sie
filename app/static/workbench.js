@@ -96,7 +96,7 @@ function stat(label,value,note,symbol,color,href="") {
 function overview(){
   const open=outstanding(), pending=waiting(), late=open.filter(c=>c.days_remaining<0);
   const soon=open.filter(c=>c.days_remaining>=0 && c.days_remaining<=35);
-  const current=STATE.proposals.slice(0,4);
+  const current=STATE.proposals.slice(0,5);
   const tb=STATE.trial_balance;
   return heading("Overview",STATE.company.name,demoButton()+newButton())+
     `<section class="stats" aria-label="Job work summary">
@@ -116,8 +116,8 @@ function overview(){
         </section>
       </div>
       <section class="panel recent settlements">
-        ${panelTitle("Recent settlements",showAll("settlements"))}
-        ${current.length?settlementHead()+current.map(p=>proposalRow(p)).join(""):empty("No settlements yet","Start with a message, voice note, photo or PDF.",`<button class="link new" onclick="newSettlement()">Create settlement ${icon("arrow",16)}</button>`)}
+        ${panelTitle(STATE.proposals.length>current.length?"Latest settlement outcomes":"Settlement outcomes",showAll("settlements"))}
+        ${current.length?settlementRows(current,true):empty("No settlements yet","Start with a message, voice note, photo or PDF.",`<button class="link new" onclick="newSettlement()">Create settlement ${icon("arrow",16)}</button>`)}
       </section>
       <div class="booklink">${balanceLink(tb.balanced,"Trial balance","balanced")}${balanceLink(tb.mass_balance_summary_kg.reconciled,"Material","reconciled")}</div>
     </div>`;
@@ -156,15 +156,61 @@ function challanRow(c,full=false) {
     <span class="record">${avatar(c.karigar_id,name)}<span style="min-width:0"><b title="${esc(name)}">${esc(shortName)}</b><small>${esc(c.challan_no)}${full?" · "+esc(c.lot_label):""}</small></span></span>
     <span class="num weight">${kg(c.remaining_raw_kg)}</span><span class="num amount">${inr(c.material_value)}</span>${deadline(c)}${icon("next",15)}</button>`;
 }
-function settlementHead(){
-  return `<div class="listhead"><span>Karigar / Reference</span><span>Source</span><span class="num">Net payable</span><span class="num">Status</span></div>`;
+function settlementOutcome(p){
+  const m=p.mass_balance, e=p.extracted;
+  switch(p.decision){
+    case "NEEDS_CLARIFICATION":
+      return [p.karigar_resolution?.matched_id?"Confirm the batch":"Confirm the karigar",
+        p.reply_text.trim()?"Reply drafted":"Check the source"];
+    case "HELD_BY_RULE":
+      if(m?.process_loss_kg<0) return [`Check the ${kg(-m.process_loss_kg)} excess`,
+        `${kg(m.finished_weight_kg+m.scrap_weight_kg)} against ${kg(m.raw_accounted_kg)} issued`];
+      if(p.section_143?.status==="BREACHED") return ["Check the return deadline","Return window exceeded"];
+      if(m?.excess_shrinkage_kg>0) return ["Check material loss",`${m.loss_pct}% loss · ${m.allowed_loss_pct}% allowed`];
+      if(p.guard_verdict?.safe===false) return ["Check the draft reply","Reply blocked"];
+      if(p.tax_tds?.taxable_labour_inr<=0) return ["Verify the bill total","Check quantity and rate"];
+      return ["Review hold reasons","Posting paused"];
+    case "BLOCKED_NEVER_OP": return ["Blocked by safeguards","No voucher created"];
+    case "REJECTED": return ["Rejected by reviewer","No voucher created"];
+    case "DUPLICATE_IGNORED": return ["Duplicate skipped",p.posted_voucher_no||"No new voucher"];
+    case "AWAITING_APPROVAL": return [p.pricing_warnings.length?"Verify pricing":"Review against source",
+      p.tax_tds?inr(p.tax_tds.net_payable_inr)+" proposed":"Check the figures"];
+    case "APPROVED_AND_POSTED": break;
+    default: return ["Review settlement",""];
+  }
+  const last=p.review_history.at(-1);
+  const changes=last?.changes||{}, amount=changes.claimed_labour_total, count=changes.finished_qty;
+  const note=m?`${m.loss_pct}% process loss`:"";
+  if(amount?.after!=null) return [amount.before==null?"Bill total added":"Bill total corrected",
+    (amount.before==null?"":inr(amount.before)+" → ")+inr(amount.after)];
+  if(count?.after!=null) return ["Quantity corrected",
+    `${count.before==null?"":count.before+" → "}${count.after} ${e.finished_unit||""}`.trim()];
+  if(changes.labour_rate_per_unit?.after!=null) return ["Unit rate corrected",inr(e.labour_rate_per_unit)+" per unit"];
+  if(changes.finished_weight_kg?.after!=null) return ["Weight corrected",kg(e.finished_weight_kg)];
+  if(changes.scrap_weight_kg?.after!=null) return ["Scrap corrected",kg(e.scrap_weight_kg)];
+  if(!last) return ["Approved without edits",e.claimed_labour_total!=null?inr(e.claimed_labour_total)+" before tax":note];
+  if(last.previous_challan!==last.challan) return ["Batch confirmed",last.challan];
+  return ["Approved after review",note];
 }
-function proposalRow(p) {
-  const name=pName(p);
+function settlementRows(list,overview=false){
+  const posted=list.filter(p=>p.decision==="APPROVED_AND_POSTED");
+  const total=sum(posted,p=>p.tax_tds.net_payable_inr);
+  const head=`<div class="listhead"><span>${overview?"Return / Source":"Karigar / Reference"}</span><span>Status</span><span>Result or next step</span><span class="num">Net posted</span></div>`;
+  const footer=`<div class="outcome-total"><span>${posted.length} of ${list.length} posted</span><span>Net posted <strong>${money(total)}</strong></span></div>`;
+  return head+list.map(p=>proposalRow(p,overview)).join("")+footer;
+}
+function proposalRow(p,overview) {
+  const name=pName(p), posted=p.decision==="APPROVED_AND_POSTED";
+  const lot=STATE.challans.find(c=>c.challan_no===p.challan_resolution?.matched_id)?.lot_label.split(" (")[0];
+  const title=overview?(lot||p.extracted.challan_or_lot_mention||name):name;
+  const ref=overview&&title!==name?name:pRef(p);
+  const [result,detail]=settlementOutcome(p);
   return `<a class="entry" href="#review/${encodeURIComponent(p.proposal_id)}">
-    <span class="record">${avatar(p.karigar_resolution?.matched_id,name)}<span style="min-width:0"><b>${esc(name)}</b><small>${esc(pRef(p))}${p.posted_voucher_no?" · "+esc(p.posted_voucher_no):""}</small></span></span>
-    <span class="sourceType muted">${icon(p.input_format,15)} ${formats[p.input_format]}</span>
-    <span class="num amount">${p.tax_tds?money(p.tax_tds.net_payable_inr):"—"}</span>${decisionPill(p.decision)}${icon("next",15)}</a>`;
+    <span class="record"><span class="avatar ${tone(p.karigar_resolution?.matched_id)}">${icon(p.input_format,18)}</span>
+      <span><b>${esc(title)}</b><small>${formats[p.input_format]} · ${esc(ref)}</small></span></span>
+    ${decisionPill(p.decision)}
+    <span class="outcome"><b>${esc(result)}</b><small>${esc(detail)}</small></span>
+    <span class="num amount">${posted?money(p.tax_tds.net_payable_inr)+"<small>"+esc(p.posted_voucher_no)+"</small>":"—"}</span>${icon("next",15)}</a>`;
 }
 function karigarRow(k){
   const cases=STATE.proposals.filter(p=>p.karigar_resolution?.matched_id===k.id);
@@ -201,7 +247,7 @@ function filterList(){
   let html="";
   if (route==="settlements"){
     const list=STATE.proposals.filter(p=>(!filter || filter===p.decision)&&findSettlement(p,q));
-    if (list.length) html=settlementHead()+list.map(proposalRow).join("");
+    if (list.length) html=settlementRows(list);
     else if(!STATE.proposals.length) html=empty("No settlements yet","Submit a message or file, or explore a sample from the demo library.",demoButton());
   } else if(route==="challans"){
     const groups={"":outstanding(),overdue:outstanding().filter(c=>c.days_remaining<0),soon:outstanding().filter(c=>c.days_remaining>=0&&c.days_remaining<=35),closed:STATE.challans.filter(c=>c.status==="CLOSED"),all:STATE.challans};
