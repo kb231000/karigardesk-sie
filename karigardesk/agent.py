@@ -13,7 +13,7 @@ from __future__ import annotations
 import uuid
 from datetime import date
 from pathlib import Path
-from typing import Literal
+from typing import Callable, Literal
 
 from .engine import (
     JobWorkLedgerDB,
@@ -22,7 +22,9 @@ from .engine import (
     compute_mass_balance,
     compute_sha256,
     compute_tax_and_tds,
+    pricing_warnings,
 )
+from .learning import check_match, field_hints
 from .models import ExtractedSettlement, SIETelemetryStep, SettlementProposal
 from .sie_pipeline import SIEPipeline
 
@@ -41,6 +43,7 @@ class KarigarDeskAgent:
         text_content: str | None = None,
         hint_language: str | None = None,
         as_of_date: date | None = None,
+        progress: Callable[[str], None] | None = None,
     ) -> SettlementProposal:
         trace: list[SIETelemetryStep] = []
         proposal_id = f"PROP-{uuid.uuid4().hex[:8].upper()}"
@@ -87,6 +90,8 @@ class KarigarDeskAgent:
             self.db.save_proposal(proposal)
             return proposal
 
+        if progress:
+            progress("Reading source")
         # 1. Multimodal SIE Ingestion
         if input_format == "voice":
             assert file_path is not None
@@ -100,6 +105,8 @@ class KarigarDeskAgent:
         else:
             raw_text = (text_content or "").strip()
 
+        if progress:
+            progress("Checking request")
         # 2. SIE Input Guard + System-One Decide + Hard Never-Op Safety Gate
         decide_info = self.sie.check_never_op_and_intent(raw_text, trace)
         input_guard = decide_info.get("input_guard_verdict")
@@ -142,13 +149,20 @@ class KarigarDeskAgent:
             return proposal
 
         # 3. PII-Masked Structured Extraction
+        if progress:
+            progress("Masking and extracting fields")
         extracted, pii_audit = self.sie.extract_structured_settlement(
             raw_text, karigars, decide_info, trace, hint_language=hint_language
         )
         reply_lang = extracted.detected_language
 
         # 4. Messy Entity Resolution (SIE Encode + Rerank + Margin Gate)
+        if progress:
+            progress("Matching karigar")
         k_res = self.sie.resolve_karigar(extracted, karigars, trace)
+        hints: list[str] = []
+        k_res = check_match(self.db, "karigar", "", extracted.karigar_mention,
+                            {k.id: k.legal_name for k in karigars}, k_res, hints)
         if k_res.status != "MATCHED" or not k_res.matched_id:
             cand_lines = "\n".join(f"- {c.label} (score {c.combined_score:.2f})" for c in k_res.candidates[:3])
             facts = (
@@ -165,6 +179,7 @@ class KarigarDeskAgent:
                 content_sha256=content_hash,
                 decision="NEEDS_CLARIFICATION",
                 decision_reasons=[k_res.reason],
+                review_hints=hints,
                 extracted=extracted,
                 karigar_resolution=k_res,
                 reply_language=reply_lang,
@@ -185,7 +200,12 @@ class KarigarDeskAgent:
 
         open_challans = self.db.list_challans(karigar_id=karigar.id, open_only=True)
         boms_by_id = {b.id: b for b in self.db.list_boms()}
+        if progress:
+            progress("Matching open challans")
         c_res = self.sie.resolve_challan(extracted, open_challans, boms_by_id, trace)
+        c_res = check_match(self.db, "challan", karigar.id, extracted.challan_or_lot_mention,
+                            {c.challan_no: f"{c.challan_no} ({c.lot_label})"
+                             for c in open_challans if c.remaining_raw_kg > 0}, c_res, hints)
 
         if c_res.status != "MATCHED" or not c_res.matched_id:
             open_list = "\n".join(
@@ -206,6 +226,7 @@ class KarigarDeskAgent:
                 content_sha256=content_hash,
                 decision="NEEDS_CLARIFICATION",
                 decision_reasons=[c_res.reason],
+                review_hints=hints,
                 extracted=extracted,
                 karigar_resolution=k_res,
                 challan_resolution=c_res,
@@ -223,6 +244,8 @@ class KarigarDeskAgent:
         assert challan is not None
         bom = boms_by_id[challan.bom_id]
 
+        if progress:
+            progress("Checking material and tax")
         # 5. Deterministic Accounting, Physical Mass-Balance, GST §143 & TDS §194C
         mass_balance = compute_mass_balance(challan, bom, extracted)
         tax_tds = compute_tax_and_tds(karigar, bom, extracted)
@@ -232,7 +255,7 @@ class KarigarDeskAgent:
         reasons: list[str] = []
         decision: Literal["AWAITING_APPROVAL", "HELD_BY_RULE"] = "AWAITING_APPROVAL"
 
-        if not mass_balance.within_tolerance:
+        if not mass_balance.within_tolerance or not mass_balance.reconciled:
             decision = "HELD_BY_RULE"
             reasons.append(f"HOLD (Material Shrinkage): {mass_balance.explanation}")
         else:
@@ -246,13 +269,23 @@ class KarigarDeskAgent:
 
         reasons.append(tax_tds.tds_reason)
 
+        if tax_tds.taxable_labour_inr <= 0:
+            decision = "HELD_BY_RULE"
+            reasons.append("Verify the bill amount or provide quantity and rate.")
+
+        if progress:
+            progress("Drafting and checking reply")
+        warnings = pricing_warnings(extracted, bom)
+        hints.extend(field_hints(self.db, challan, extracted))
         # 6. Draft & Guard Multilingual Reply
         if decision == "HELD_BY_RULE":
             hold_issues = []
-            if not mass_balance.within_tolerance:
+            if not mass_balance.within_tolerance or not mass_balance.reconciled:
                 hold_issues.append(mass_balance.explanation)
             if sec_143.status == "BREACHED":
                 hold_issues.append(sec_143.note)
+            if tax_tds.taxable_labour_inr <= 0:
+                hold_issues.append("Missing or invalid labour amount.")
             issue_str = " | ".join(hold_issues) or "Policy hold triggered."
             if sec_143.status == "BREACHED" and mass_balance.within_tolerance:
                 action_line = (
@@ -260,7 +293,9 @@ class KarigarDeskAgent:
                     f"({sec_143.days_elapsed} days). Escalated to CA / factory owner for ITC-04 deemed-supply review "
                     f"before Rs {tax_tds.gross_bill_inr:,.2f} bill can be settled."
                 )
-            elif mass_balance.process_loss_kg < -0.05:
+            elif tax_tds.taxable_labour_inr <= 0 and mass_balance.within_tolerance:
+                action_line = "Please provide the bill amount or quantity and rate."
+            elif mass_balance.process_loss_kg < 0:
                 action_line = (
                     f"Reported weight ({mass_balance.finished_weight_kg + mass_balance.scrap_weight_kg:.1f} kg) "
                     f"exceeds total raw material issued ({mass_balance.raw_accounted_kg:.1f} kg). "
@@ -300,6 +335,12 @@ class KarigarDeskAgent:
                 f"{pan_note}{extra_warn}"
             )
 
+        if warnings and decision == "AWAITING_APPROVAL":
+            facts = (
+                f"STATUS: PRICING REQUIRES OWNER VERIFICATION for {challan.challan_no}. "
+                "Ask for confirmation of the labour rate and bill total. Do not state provisional "
+                "amounts or announce approval or payment."
+            )
         reply, guard = self.sie.draft_and_guard_reply(reply_lang, raw_text, facts, trace)
         if not guard.safe:
             decision = "HELD_BY_RULE"
@@ -315,6 +356,8 @@ class KarigarDeskAgent:
             extracted=extracted,
             karigar_resolution=k_res,
             challan_resolution=c_res,
+            pricing_warnings=warnings,
+            review_hints=hints,
             mass_balance=mass_balance,
             tax_tds=tax_tds,
             section_143=sec_143,
@@ -327,5 +370,4 @@ class KarigarDeskAgent:
             sie_trace=trace,
         )
         self.db.save_proposal(proposal)
-        self.db.record_idempotency(content_hash, proposal_id, decision)
         return proposal

@@ -15,6 +15,7 @@ class Karigar(BaseModel):
     gstin: str | None = None
     state_code: str = "27"  # 27 = Maharashtra, 24 = Gujarat
     gst_registered: bool = True
+    fy_start_year: int | None = None
     fy_paid_before_inr: float = 0.0  # Cumulative FY job-work payments already made
 
 
@@ -182,3 +183,9 @@ class SettlementProposal(BaseModel):
     posted_voucher_no: str | None = None
     trial_balance_proof: dict[str, Any] | None = None
     tally_xml: str | None = None
+
+    revision: int = 0
+    review_history: list[dict[str, Any]] = Field(default_factory=list)
+    review_hints: list[str] = Field(default_factory=list)
+    pricing_confirmed: bool = False
+    pricing_warnings: list[str] = Field(default_factory=list)

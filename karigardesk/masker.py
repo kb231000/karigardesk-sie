@@ -1,7 +1,7 @@
 """Fail-closed deterministic PII masker before any frontier LLM call.
 
 Inspired by production Indian accounting privacy patterns: PANs, GSTINs,
-phone numbers, rupee amounts, and known party names are replaced with typed
+phone numbers, labelled bank accounts, and known party names are replaced with typed
 placeholders before any cloud generative call, then deterministically unmasked
 locally.
 """
@@ -14,7 +14,9 @@ from dataclasses import dataclass, field
 
 GSTIN_RE = re.compile(r"\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b", re.IGNORECASE)
 PAN_RE = re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b", re.IGNORECASE)
-PHONE_RE = re.compile(r"(?:\+91[\-\s]?|(?<!\d))[6-9]\d{9}(?!\d)")
+PHONE_RE = re.compile(r"(?:\+91[\-\s]?|(?<!\d))[6-9]\d{4}[ -]?\d{5}(?!\d)")
+BANK_RE = re.compile(r"\b(?:a/c|account|acct)\s*(?:no\.?|number)?\s*[:#-]?\s*\d(?:[ -]?\d){7,19}\b", re.I)
+IFSC_RE = re.compile(r"\b[A-Z]{4}0[A-Z0-9]{6}\b", re.I)
 EMAIL_RE = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b")
 
 
@@ -28,7 +30,7 @@ class MaskResult:
 
 def mask_sensitive_text(text: str, known_names: list[str] | None = None) -> MaskResult:
     mapping: dict[str, str] = {}
-    counters = {"GSTIN": 0, "PAN": 0, "PHONE": 0, "EMAIL": 0, "PARTY": 0}
+    counters = {"BANK": 0, "IFSC": 0, "GSTIN": 0, "PAN": 0, "PHONE": 0, "EMAIL": 0, "PARTY": 0}
     masked = text
 
     def _sub(pattern: re.Pattern[str], tag: str, s: str) -> str:
@@ -46,6 +48,8 @@ def mask_sensitive_text(text: str, known_names: list[str] | None = None) -> Mask
 
     masked = _sub(GSTIN_RE, "GSTIN", masked)
     masked = _sub(PAN_RE, "PAN", masked)
+    masked = _sub(BANK_RE, "BANK", masked)
+    masked = _sub(IFSC_RE, "IFSC", masked)
     masked = _sub(PHONE_RE, "PHONE", masked)
     masked = _sub(EMAIL_RE, "EMAIL", masked)
 
@@ -63,7 +67,7 @@ def mask_sensitive_text(text: str, known_names: list[str] | None = None) -> Mask
 
     # Fail-closed check: no raw PAN, GSTIN, phone, or email may survive
     leaked = any(
-        rx.search(masked) for rx in (GSTIN_RE, PAN_RE, PHONE_RE, EMAIL_RE)
+        rx.search(masked) for rx in (GSTIN_RE, PAN_RE, PHONE_RE, EMAIL_RE, BANK_RE, IFSC_RE)
     )
     return MaskResult(
         masked_text=masked,

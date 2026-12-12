@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 from pathlib import Path
 
-from .engine import JobWorkLedgerDB
+from .engine import JobWorkLedgerDB, financial_year_start
 from .models import BOMRecipe, JobWorkChallan, Karigar
 
 
@@ -221,6 +221,7 @@ def seed_factory_book(db_path: str | Path, reset: bool = True) -> JobWorkLedgerD
     ]
 
     for k in karigars:
+        k.fy_start_year = financial_year_start(today)
         db.upsert_karigar(k)
     for b in boms:
         db.upsert_bom(b)

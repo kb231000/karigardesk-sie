@@ -1,15 +1,16 @@
-"""12 Extreme multi-format, multilingual Indian job-work demo fixtures (3 per format).
+"""Indian job-work examples for the automated demo and interactive photo review.
 
-Formats (3 examples each = 12 cases total):
+The automated demo contains 13 cases. Four more original photos are interactive only.
   VOICE (3 fast natural Deepgram Flux WAVs, 1.30x-1.35x speed):
     - 1A: Marathi fast voice note (Raju Master, Poplin Lot 4, 180 pcs -> TDS 194C 1% -> AWAITING_APPROVAL)
     - 1B: Rushed Hindi voice note (Suresh, Brass JWC-2026-044, 395 kg FG + 20 kg scrap -> 17% loss -> HELD_BY_RULE)
     - 1C: Casual Hindi female voice note (Mahalaxmi Loom, Cotton Grey 110 pcs, no challan # -> NEEDS_CLARIFICATION)
 
-  HANDWRITTEN PHOTO (3 photorealistic messy phone-camera parchis):
+  HANDWRITTEN PHOTO (3 simulated parchis and a genuine silk invoice):
     - 2A: Crumpled grease-stained brass workshop slip with crossed-out 430 -> 410 kg -> 13% loss -> HELD_BY_RULE
     - 2B: Folded chai-stained textile counter carbon slip (Raju Master, 95 pcs partial) -> AWAITING_APPROVAL
     - 2C: Crooked torn pocket-diary chit on packing sack (Mahalaxmi Loom, Cotton Grey 85 pcs) -> NEEDS_CLARIFICATION
+    - 2D: Handwritten silk invoice from Erode, with a rate to check before approval.
 
   SCANNED / MESSY PDF BILLS (3 rasterized skewed/stamped/speckled scanned GST PDFs):
     - 3A: Skewed red-stamped Surat GST labour bill (missing PAN -> 20% TDS 206AA + 13-day Sec 143 alert) -> AWAITING_APPROVAL
@@ -25,6 +26,8 @@ Formats (3 examples each = 12 cases total):
 from __future__ import annotations
 
 import io
+import json
+import re
 import random
 from pathlib import Path
 
@@ -290,6 +293,36 @@ def _generate_fallback_torn_diary_photo(jpg_path: Path) -> None:
     bg.save(jpg_path, format="JPEG", quality=84)
 
 
+def local_photos(folder: Path) -> list[dict]:
+    """Load only explicitly listed, local photo examples for interactive review."""
+    manifest = folder / "photos.local.json"
+    if not manifest.is_file() or manifest.is_symlink():
+        return []
+    entries = json.loads(manifest.read_text(encoding="utf-8-sig"))
+    cases = {}
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("filename")
+        if not isinstance(name, str) or not re.fullmatch(r"real_[a-zA-Z0-9_-]+\.(jpg|jpeg|png)", name):
+            continue
+        source = folder / name
+        if not source.is_file() or source.is_symlink() or source.resolve().parent != folder.resolve():
+            continue
+        key = "real-" + source.stem.removeprefix("real_")
+        cases[key] = {
+            "id": key,
+            "category": "photo",
+            "title": str(item.get("title") or f"Original photo · {source.stem}"),
+            "subtitle": str(item.get("subtitle") or "Check the original before approval."),
+            "input_format": "photo",
+            "filename": name,
+            "hint_language": item.get("hint_language") or "hi",
+            "badges": ["Handwritten", "Review required"],
+        }
+    return list(cases.values())
+
+
 DEMO_CASES = [
     # ── VOICE NOTES (3 fast natural Deepgram Flux WAVs) ───────────────────────
     {
@@ -357,7 +390,7 @@ DEMO_CASES = [
         "id": "case-2d-real-internet-silk-bill",
         "category": "photo",
         "title": "Photo 2D · Real-World Pink-Book Handwritten Erode Silk Bill (Fetched From Internet)",
-        "subtitle": "Authentic real photographed Tamil Nadu handwritten bill (Naganna Raajaa Silk Industries, 5.053 kg Raw Silk @ Rs 5,550 = Rs 28,047, Tamil signature) -> 0% Nil Handloom GST + 1% TDS 194C",
+        "subtitle": "Review the handwritten ₹28,047 total against 5.053 kg at the book rate of ₹5,550/kg (₹28,044.15 before rounding).",
         "input_format": "photo",
         "filename": "case2d_real_internet_erode_silk_bill.png",
         "hint_language": "en",

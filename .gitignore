@@ -15,3 +15,25 @@ data/
 *.log
 .DS_Store
 Thumbs.db
+.ruff_cache/
+
+# Local-only presentation, recording and voiceover files
+/pitch/
+/KarigarDesk_Pitch_Deck.*
+/karigardesk_demo_*.mp4
+*.m4a
+/scripts/build_voiceover*.py
+/docs/KarigarDesk_Pitch_Deck.pdf
+/docs/slides/
+/scripts/build_pitch_deck.py
+/scripts/capture_demo.py
+
+# Personal examples are opt-in and stay outside the public test suite.
+/fixtures/photos.local.json
+/fixtures/real_*
+/fixtures/case1_marathi_voice.mp3
+/fixtures/case1a_marathi_voice.wav
+/fixtures/case2_handwritten_parchi.png
+/fixtures/case3_ambiguous_hinglish.txt
+/fixtures/case4_surat_gst_bill.pdf
+/fixtures/case5_never_op_hindi.txt

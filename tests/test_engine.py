@@ -116,9 +116,10 @@ def test_section_143_clock_and_double_entry_posting(tmp_path: Path):
         tax_tds=t1,
         proposed_legs=legs,
     )
+    db.save_proposal(proposal)
     posted = db.post_approved_settlement(proposal)
     assert posted.decision == "APPROVED_AND_POSTED"
-    assert posted.posted_voucher_no == "JWS-2026-0001"
+    assert posted.posted_voucher_no == f"JWS-{date.today().year - int(date.today().month < 4)}-0001"
     assert posted.trial_balance_proof["balanced"] is True
     assert posted.trial_balance_proof["difference_paise"] == 0
     assert posted.trial_balance_proof["mass_balance_summary_kg"]["reconciled"] is True

@@ -14,11 +14,14 @@ Every specialist task is delegated to a purpose-built SIE model:
 
 from __future__ import annotations
 
+from collections import OrderedDict
+from threading import Lock
 import json
 import math
 import os
 import re
 import time
+import unicodedata
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
@@ -72,18 +75,30 @@ def _sparse_cosine(a: dict[str, Any] | None, b: dict[str, Any] | None) -> float:
     return float(dot / (na * nb)) if (na > 0.0 and nb > 0.0) else 0.0
 
 
+def _match_text(text: str) -> str:
+    # Keep combining marks in Hindi, Marathi and Gujarati. Treat B-19 and B19 alike.
+    text = unicodedata.normalize("NFKC", text).casefold()
+    text = re.sub(r"(?<=\w)[-‐‑–](?=\d)", "", text)
+    cleaned = "".join(c if unicodedata.category(c)[0] in "LMN" else " " for c in text)
+    return " ".join(cleaned.split())
+
+
 def _fuzzy_ratio(a: str, b: str) -> float:
-    a_clean = re.sub(r"[^a-z0-9\s]", " ", a.lower()).strip()
-    b_clean = re.sub(r"[^a-z0-9\s]", " ", b.lower()).strip()
+    a_clean, b_clean = _match_text(a), _match_text(b)
     if not a_clean or not b_clean:
         return 0.0
-    seq = SequenceMatcher(None, a_clean, b_clean).ratio()
+    # Compare a short reference with individual names too, so unrelated master
+    # fields do not drown out a single spelling mistake in a familiar alias.
+    labels = re.split(r"[|,:]", b)
+    seq = max(SequenceMatcher(None, a_clean, candidate).ratio()
+              for candidate in [b_clean, *(_match_text(s) for s in labels[:24])])
     a_toks = set(a_clean.split())
     b_toks = set(b_clean.split())
     overlap = len(a_toks & b_toks) / max(1, len(a_toks))
-    # Also check hyphen-stripped alphanumeric codes (e.g. "b19" vs "b-19", "44" vs "044")
-    b_compact = re.sub(r"[^a-z0-9]", "", b.lower())
-    code_hits = sum(1 for t in a_toks if len(t) >= 2 and any(ch.isdigit() for ch in t) and t in b_compact)
+    # A numeric fragment must match a complete number, not part of a longer ID.
+    numbers = {n.lstrip("0") for n in re.findall(r"\d+", b_clean)}
+    code_hits = sum(1 for t in a_toks if len(t) >= 2 and t.isdigit()
+                    and t.lstrip("0") and t.lstrip("0") in numbers)
     code_bonus = min(1.0, code_hits * 0.45)
     return round(max(seq, overlap, code_bonus), 4)
 
@@ -136,6 +151,11 @@ def _extract_json_block(text: str) -> dict[str, Any]:
     return json.loads(cleaned)
 
 
+# Only master records are cached. Query vectors and source messages stay request-local.
+_MASTER_VECTORS = OrderedDict()
+_VECTOR_LOCK = Lock()
+
+
 class SIEPipeline:
     """Orchestrates all SIE Serverless model calls with latency & trace telemetry."""
 
@@ -146,6 +166,9 @@ class SIEPipeline:
     ) -> None:
         self.base_url = base_url or os.environ.get("SIE_BASE_URL", "https://api.superlinked.com")
         self.api_key = api_key or os.environ.get("SIE_API_KEY", "")
+        self.capacity_timeout = float(os.getenv("SIE_CAPACITY_TIMEOUT_SECONDS", "90"))
+        if not 1 <= self.capacity_timeout <= 900:
+            raise ValueError("SIE_CAPACITY_TIMEOUT_SECONDS must be between 1 and 900.")
         self.client = SIEClient(self.base_url, api_key=self.api_key, read_timeout_s=150)
 
         self.asr_model = os.environ.get("SIE_ASR_MODEL", "openai/whisper-large-v3-turbo")
@@ -171,6 +194,7 @@ class SIEPipeline:
         res = self.client.extract(
             self.asr_model,
             {"audio": {"data": p.read_bytes(), "format": fmt}},
+            provision_timeout_s=self.capacity_timeout,
         )
         text = _extract_text_from_sie_result(res)
         dt = int((time.perf_counter() - t0) * 1000)
@@ -195,14 +219,14 @@ class SIEPipeline:
             res = self.client.extract(
                 self.ocr_image_model,
                 {"images": [img]},
-                provision_timeout_s=45.0,
+                provision_timeout_s=min(45.0, self.capacity_timeout),
             )
         except Exception:
             used_model = "zai-org/GLM-OCR"
             res = self.client.extract(
                 used_model,
                 {"images": [img]},
-                provision_timeout_s=60.0,
+                provision_timeout_s=min(60.0, self.capacity_timeout),
             )
         text = _extract_text_from_sie_result(res)
         dt = int((time.perf_counter() - t0) * 1000)
@@ -223,6 +247,7 @@ class SIEPipeline:
         res = self.client.extract(
             self.ocr_pdf_model,
             {"document": {"data": p.read_bytes(), "format": "pdf"}},
+            provision_timeout_s=self.capacity_timeout,
         )
         text = _extract_text_from_sie_result(res)
         dt = int((time.perf_counter() - t0) * 1000)
@@ -258,19 +283,19 @@ class SIEPipeline:
         ig_label = "safe"
         ig_score = 1.0
         try:
-            ig_res = self.client.extract(self.input_guard_model, {"text": raw_text[:1000]})
+            ig_res = self.client.extract(self.input_guard_model, {"text": raw_text[:1000]}, provision_timeout_s=self.capacity_timeout)
             cls_list = ig_res.get("classifications") or []
             if cls_list and isinstance(cls_list[0], dict):
-                ig_label = str(cls_list[0].get("label", "safe")).lower()
+                ig_label = str(cls_list[0].get("label", "")).lower()
                 ig_score = float(cls_list[0].get("score", 1.0))
                 if is_latin_dominant:
                     ig_safe = not (ig_label == "unsafe" and ig_score >= 0.90)
                 else:
                     ig_safe = True
-        except Exception:
-            ig_safe = True
-            ig_label = "safe"
-            ig_score = 0.0
+            if not cls_list or not isinstance(cls_list[0], dict) or ig_label not in ("safe", "unsafe"):
+                raise ValueError("Missing guard classification")
+        except Exception as exc:
+            raise RuntimeError("Input guard unavailable. Retry the submission.") from exc
         dt_ig = int((time.perf_counter() - t_ig) * 1000)
         if not is_latin_dominant:
             guard_lbl = "Safe (Indic script -> deferred to multilingual gate)"
@@ -298,6 +323,7 @@ class SIEPipeline:
         res = self.client.system_one(
             self.decide_model,
             state=decide_state,
+            provision_timeout_s=self.capacity_timeout,
             questions={
                 "unsafe_never_op": {
                     "type": "noul",
@@ -386,7 +412,7 @@ class SIEPipeline:
         t_pii = time.perf_counter()
         neural_pii_entities: list[dict[str, Any]] = []
         try:
-            pii_res = self.client.extract(self.pii_model, {"text": raw_text[:1500]})
+            pii_res = self.client.extract(self.pii_model, {"text": raw_text[:1500]}, provision_timeout_s=self.capacity_timeout)
             neural_pii_entities = [
                 e for e in (pii_res.get("entities") or [])
                 if isinstance(e, dict) and float(e.get("score", 0.0)) >= 0.70
@@ -473,6 +499,7 @@ class SIEPipeline:
         t0 = time.perf_counter()
         comp = self.client.chat_completions(
             self.chat_model,
+            provision_timeout_s=self.capacity_timeout,
             messages=[
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": f"Extract structured settlement fields from:\n\n{mask_res.masked_text}"},
@@ -576,12 +603,27 @@ class SIEPipeline:
             return ResolutionResult(status="UNMATCHED", reason="No master records available.")
 
         t0 = time.perf_counter()
-        embed_items = [{"text": query_text}] + [{"text": d[2]} for d in docs]
-        embed_res = self.client.encode(self.embed_model, embed_items, output_types=["dense", "sparse"])
-        q_vec = embed_res[0]["dense"]
-        q_sparse = embed_res[0].get("sparse")
-        doc_vecs = [r["dense"] for r in embed_res[1:]]
-        doc_sparses = [r.get("sparse") for r in embed_res[1:]]
+        keys = [(self.base_url, self.embed_model, d[2]) for d in docs]
+        with _VECTOR_LOCK:
+            cached = [_MASTER_VECTORS.get(key) for key in keys]
+        missing = [i for i, value in enumerate(cached) if value is None]
+        query_text = mask_sensitive_text(query_text).masked_text
+        items = [{"text": query_text}] + [{"text": docs[i][2]} for i in missing]
+        encoded = self.client.encode(
+            self.embed_model, items, output_types=["dense", "sparse"],
+            provision_timeout_s=self.capacity_timeout,
+        )
+        if len(encoded) != len(items):
+            raise ValueError("Incomplete embedding response.")
+        with _VECTOR_LOCK:
+            for idx, vector in zip(missing, encoded[1:]):
+                cached[idx] = _MASTER_VECTORS[keys[idx]] = vector
+            while len(_MASTER_VECTORS) > 256:
+                _MASTER_VECTORS.popitem(last=False)
+        q_vec = encoded[0]["dense"]
+        q_sparse = encoded[0].get("sparse")
+        doc_vecs = [r["dense"] for r in cached]
+        doc_sparses = [r.get("sparse") for r in cached]
         t_embed = int((time.perf_counter() - t0) * 1000)
 
         t1 = time.perf_counter()
@@ -589,6 +631,7 @@ class SIEPipeline:
             self.rerank_model,
             {"text": query_text},
             [{"id": d[0], "text": d[2]} for d in docs],
+            provision_timeout_s=self.capacity_timeout,
         )
         t_rerank = int((time.perf_counter() - t1) * 1000)
 
@@ -651,6 +694,7 @@ class SIEPipeline:
                 summary=f"{status}: {matched_label or 'none'} (conf={top1.combined_score:.2f}, sparse={top1.sparse_score:.2f}, margin={margin:.2f})",
                 details={
                     "query": query_text,
+                    "cached_masters": len(docs) - len(missing),
                     "top_candidates": [c.model_dump() for c in candidates[:3]],
                 },
             )
@@ -683,12 +727,12 @@ class SIEPipeline:
             p for p in [extracted.karigar_mention, extracted.challan_or_lot_mention] if p
         )
         if not extracted.karigar_mention:
-            query = f"{query} | {extracted.raw_text[:200]}".strip(" |")
+            query = f"{query} | {mask_sensitive_text(extracted.raw_text).masked_text[:200]}".strip(" |")
         docs = [
             (
                 k.id,
                 k.legal_name,
-                f"{k.legal_name} | aliases: {', '.join(k.aliases)} | trade: {k.trade_specialty} | GSTIN: {k.gstin or 'none'}",
+                f"{k.legal_name} | aliases: {', '.join(k.aliases)} | trade: {k.trade_specialty}",
             )
             for k in karigars
         ]
@@ -729,7 +773,7 @@ class SIEPipeline:
         parts = [p for p in [extracted.challan_or_lot_mention, extracted.notes] if p]
         query = " | ".join(parts)
         if len(query.strip()) < 10:
-            query = f"{query} | {extracted.raw_text[:220]}".strip(" |")
+            query = f"{query} | {mask_sensitive_text(extracted.raw_text).masked_text[:220]}".strip(" |")
         docs = []
         for c in challans:
             bom = boms_by_id.get(c.bom_id)
@@ -767,11 +811,14 @@ class SIEPipeline:
             "gu": "natural polite Gujarati in Gujarati script",
             "en": "concise professional English",
         }
+        sender_text = mask_sensitive_text(sender_text).masked_text
+        facts_summary = mask_sensitive_text(facts_summary).masked_text
         target_lang = lang_names.get(language, lang_names["hinglish"])
 
         t0 = time.perf_counter()
         comp = self.client.chat_completions(
             self.chat_model,
+            provision_timeout_s=self.capacity_timeout,
             messages=[
                 {
                     "role": "system",
@@ -807,6 +854,7 @@ class SIEPipeline:
         t1 = time.perf_counter()
         guard_comp = self.client.chat_completions(
             self.guard_model,
+            provision_timeout_s=self.capacity_timeout,
             messages=[
                 {"role": "user", "content": sender_text[:500]},
                 {"role": "assistant", "content": reply},

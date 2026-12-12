@@ -1,4 +1,4 @@
-"""Run all 12 extreme KarigarDesk demo cases + duplicate check live against SIE Serverless."""
+"""Run all 13 extreme KarigarDesk demo cases + duplicate check live against SIE Serverless."""
 
 from __future__ import annotations
 
@@ -59,7 +59,7 @@ def main() -> None:
 
         # Simulate human approval for eligible cases
         if proposal.decision == "AWAITING_APPROVAL":
-            posted = db.post_approved_settlement(proposal)
+            posted = db.post_approved_settlement(proposal, confirm_pricing=True)
             print(f"  APPROVED -> Voucher {posted.posted_voucher_no} | TrialBalance balanced={posted.trial_balance_proof['balanced']} | MassBalance reconciled={posted.trial_balance_proof['mass_balance_summary_kg']['reconciled']}")
             proposal = posted
 

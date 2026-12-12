@@ -9,14 +9,15 @@ by `trial_balance()` (`balanced == True`) and physical mass-balance invariants.
 from __future__ import annotations
 
 import hashlib
-import json
 import sqlite3
+from contextlib import closing
 from datetime import date, datetime, timezone
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
+from .learning import remember_approved
 from .models import (
     BOMRecipe,
     ExtractedSettlement,
@@ -40,6 +41,10 @@ TDS_SINGLE_THRESHOLD = Decimal("30000.00")
 TDS_FY_AGGREGATE_THRESHOLD = Decimal("100000.00")
 SECTION_143_INPUT_DAYS = 365
 SECTION_143_WARN_DAYS = 330
+
+
+def financial_year_start(today: date) -> int:
+    return today.year - int(today.month < 4)
 
 
 def _d(val: float | int | str | Decimal) -> Decimal:
@@ -82,7 +87,7 @@ def compute_mass_balance(
             raw_accounted = round(min(challan.remaining_raw_kg, max(std_raw, fg_kg + scrap_kg)), 3)
         else:
             raw_accounted = round(min(challan.remaining_raw_kg, fg_kg + scrap_kg), 3)
-        process_loss_kg = round(max(0.0, raw_accounted - (fg_kg + scrap_kg)), 3)
+        process_loss_kg = round(raw_accounted - (fg_kg + scrap_kg), 3)
 
     if raw_accounted <= 0:
         return MassBalanceAudit(
@@ -106,7 +111,12 @@ def compute_mass_balance(
     material_exposure_inr = float(_d(excess_shrinkage_kg * bom.raw_rate_per_kg))
 
     # Guard against impossible negative process loss (karigar claiming more weight than issued)
-    if process_loss_kg < -0.05:
+    if (extracted.scrap_weight_kg < 0 or fg_kg <= 0
+            or (extracted.finished_qty is not None and extracted.finished_qty <= 0)
+            or (extracted.finished_weight_kg is not None and extracted.finished_weight_kg <= 0)):
+        within = False
+        explanation = "Verify finished quantities and scrap. Finished goods must be positive and scrap non-negative."
+    elif process_loss_kg < 0:
         within = False
         explanation = (
             f"Reported return ({fg_kg} kg FG + {scrap_kg} kg scrap) exceeds open raw material "
@@ -127,7 +137,7 @@ def compute_mass_balance(
             f"({loss_pct:.2f}% <= {bom.allowed_loss_pct:.1f}% norm)."
         )
 
-    reconciled = abs(raw_accounted - (fg_kg + scrap_kg + process_loss_kg)) < 0.01
+    reconciled = process_loss_kg >= 0 and abs(raw_accounted - (fg_kg + scrap_kg + process_loss_kg)) < 0.01
     return MassBalanceAudit(
         return_scope=scope,
         raw_accounted_kg=raw_accounted,
@@ -142,6 +152,23 @@ def compute_mass_balance(
         reconciled=reconciled,
         explanation=explanation,
     )
+
+
+def pricing_warnings(extracted: ExtractedSettlement, bom: BOMRecipe) -> list[str]:
+    warnings = []
+    rate = extracted.labour_rate_per_unit
+    total = extracted.claimed_labour_total
+    if not total and not rate:
+        warnings.append(f"Rate missing. Confirm BOM default of INR {bom.default_labour_rate:,.2f} per unit.")
+    if rate and _d(rate) != _d(bom.default_labour_rate):
+        warnings.append(f"Rate differs from BOM default of INR {bom.default_labour_rate:,.2f}.")
+    if total and extracted.finished_qty:
+        expected = _d(Decimal(str(extracted.finished_qty)) * Decimal(str(rate or bom.default_labour_rate)))
+        if abs(_d(total) - expected) > Decimal("0.50"):
+            warnings.append(f"Bill total differs from quantity × rate (INR {expected:,.2f}). The bill total takes precedence.")
+    if extracted.gst_rate is not None and extracted.gst_rate != bom.default_gst_rate:
+        warnings.append(f"GST rate differs from BOM default of {bom.default_gst_rate}%.")
+    return warnings
 
 
 def compute_tax_and_tds(
@@ -184,7 +211,8 @@ def compute_tax_and_tds(
 
     # TDS u/s 194C (Job-work contract):
     # Triggered when single payment > Rs 30,000 OR cumulative FY payments > Rs 1,00,000
-    fy_before = _d(karigar.fy_paid_before_inr)
+    fy = financial_year_start(date.today())
+    fy_before = _d(karigar.fy_paid_before_inr if karigar.fy_start_year in (None, fy) else 0)
     fy_after = fy_before + taxable
     tds_triggered = taxable > TDS_SINGLE_THRESHOLD or fy_after > TDS_FY_AGGREGATE_THRESHOLD
 
@@ -299,8 +327,8 @@ def build_settlement_legs(karigar: Karigar, tax: TaxAndTdsCalculation) -> list[J
         )
     )
 
-    dr_p = sum(_paise(l.debit_inr) for l in legs)
-    cr_p = sum(_paise(l.credit_inr) for l in legs)
+    dr_p = sum(_paise(leg.debit_inr) for leg in legs)
+    cr_p = sum(_paise(leg.credit_inr) for leg in legs)
     if dr_p != cr_p:
         raise ValueError(f"Unbalanced journal legs: Dr={dr_p}p != Cr={cr_p}p")
     return legs
@@ -371,7 +399,7 @@ class JobWorkLedgerDB:
         return conn
 
     def _init_schema(self) -> None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS karigars (
@@ -401,6 +429,15 @@ class JobWorkLedgerDB:
                     narration TEXT NOT NULL,
                     tally_xml TEXT NOT NULL,
                     created_at TEXT NOT NULL
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS voucher_per_proposal ON vouchers(proposal_id);
+                CREATE TABLE IF NOT EXISTS learned_corrections (
+                    kind TEXT NOT NULL,
+                    scope TEXT NOT NULL,
+                    observed TEXT NOT NULL,
+                    corrected TEXT NOT NULL,
+                    voucher_no TEXT NOT NULL REFERENCES vouchers(voucher_no),
+                    PRIMARY KEY (kind, scope, observed, voucher_no)
                 );
                 CREATE TABLE IF NOT EXISTS journal_legs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -437,6 +474,7 @@ class JobWorkLedgerDB:
         try:
             with conn:
                 for tbl in (
+                    "learned_corrections",
                     "stock_movements",
                     "journal_legs",
                     "vouchers",
@@ -451,21 +489,21 @@ class JobWorkLedgerDB:
             conn.close()
 
     def upsert_karigar(self, k: Karigar) -> None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             conn.execute(
                 "INSERT OR REPLACE INTO karigars(id, payload_json) VALUES (?, ?)",
                 (k.id, k.model_dump_json()),
             )
 
     def upsert_bom(self, b: BOMRecipe) -> None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             conn.execute(
                 "INSERT OR REPLACE INTO boms(id, payload_json) VALUES (?, ?)",
                 (b.id, b.model_dump_json()),
             )
 
     def upsert_challan(self, c: JobWorkChallan) -> None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             conn.execute(
                 """INSERT OR REPLACE INTO challans
                 (challan_no, karigar_id, bom_id, lot_label, issue_date, issued_raw_kg, settled_raw_kg, status)
@@ -483,22 +521,22 @@ class JobWorkLedgerDB:
             )
 
     def list_karigars(self) -> list[Karigar]:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             rows = conn.execute("SELECT payload_json FROM karigars ORDER BY id").fetchall()
         return [Karigar.model_validate_json(r["payload_json"]) for r in rows]
 
     def get_karigar(self, karigar_id: str) -> Karigar | None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             row = conn.execute("SELECT payload_json FROM karigars WHERE id = ?", (karigar_id,)).fetchone()
         return Karigar.model_validate_json(row["payload_json"]) if row else None
 
     def get_bom(self, bom_id: str) -> BOMRecipe | None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             row = conn.execute("SELECT payload_json FROM boms WHERE id = ?", (bom_id,)).fetchone()
         return BOMRecipe.model_validate_json(row["payload_json"]) if row else None
 
     def list_boms(self) -> list[BOMRecipe]:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             rows = conn.execute("SELECT payload_json FROM boms ORDER BY id").fetchall()
         return [BOMRecipe.model_validate_json(r["payload_json"]) for r in rows]
 
@@ -511,80 +549,149 @@ class JobWorkLedgerDB:
         if open_only:
             q += " AND status != 'CLOSED'"
         q += " ORDER BY challan_no"
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             rows = conn.execute(q, params).fetchall()
         return [JobWorkChallan(**dict(r)) for r in rows]
 
     def get_challan(self, challan_no: str) -> JobWorkChallan | None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             row = conn.execute("SELECT * FROM challans WHERE challan_no = ?", (challan_no,)).fetchone()
         return JobWorkChallan(**dict(row)) if row else None
 
     def check_duplicate(self, content_sha256: str) -> dict[str, Any] | None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             row = conn.execute(
                 "SELECT * FROM idempotency_keys WHERE content_sha256 = ?",
                 (content_sha256,),
             ).fetchone()
         return dict(row) if row else None
 
-    def record_idempotency(
-        self,
-        content_sha256: str,
-        proposal_id: str,
-        decision: str,
-        voucher_no: str | None = None,
-    ) -> None:
-        with self._connect() as conn:
-            conn.execute(
-                """INSERT OR REPLACE INTO idempotency_keys
-                (content_sha256, proposal_id, voucher_no, decision, created_at)
-                VALUES (?, ?, ?, ?, ?)""",
-                (content_sha256, proposal_id, voucher_no, decision, datetime.now(timezone.utc).isoformat()),
-            )
+    @staticmethod
+    def _store(conn: sqlite3.Connection, proposal: SettlementProposal) -> None:
+        conn.execute(
+            "INSERT OR REPLACE INTO proposals(proposal_id, payload_json, updated_at) VALUES (?, ?, ?)",
+            (proposal.proposal_id, proposal.model_dump_json(), datetime.now(timezone.utc).isoformat()),
+        )
 
     def save_proposal(self, proposal: SettlementProposal) -> None:
-        with self._connect() as conn:
-            conn.execute(
-                "INSERT OR REPLACE INTO proposals(proposal_id, payload_json, updated_at) VALUES (?, ?, ?)",
-                (proposal.proposal_id, proposal.model_dump_json(), datetime.now(timezone.utc).isoformat()),
-            )
+        """Register a new submission and claim its digest in the same transaction."""
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if self._load(conn, proposal.proposal_id):
+                raise ValueError("Proposal already exists.")
+            if proposal.decision in ("AWAITING_APPROVAL", "HELD_BY_RULE", "NEEDS_CLARIFICATION"):
+                claimed = conn.execute(
+                    "INSERT OR IGNORE INTO idempotency_keys VALUES (?, ?, NULL, ?, ?)",
+                    (proposal.content_sha256, proposal.proposal_id, proposal.decision, datetime.now(timezone.utc).isoformat()),
+                )
+                if not claimed.rowcount:
+                    proposal.decision = "DUPLICATE_IGNORED"
+                    proposal.decision_reasons = ["Another submission already registered this document."]
+                    proposal.reply_text = ""
+            self._store(conn, proposal)
+
+    @staticmethod
+    def _load(conn: sqlite3.Connection, proposal_id: str) -> SettlementProposal | None:
+        row = conn.execute("SELECT payload_json FROM proposals WHERE proposal_id=?", (proposal_id,)).fetchone()
+        return SettlementProposal.model_validate_json(row[0]) if row else None
+
+    def update_review(self, proposal: SettlementProposal) -> SettlementProposal:
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            current = self._load(conn, proposal.proposal_id)
+            if not current or current.revision != proposal.revision or current.decision not in (
+                "AWAITING_APPROVAL", "HELD_BY_RULE", "NEEDS_CLARIFICATION"
+            ):
+                raise ValueError("Proposal changed or closed. Refresh before reviewing.")
+            if proposal.decision == "REJECTED":
+                conn.execute("DELETE FROM idempotency_keys WHERE proposal_id=? AND voucher_no IS NULL",
+                             (proposal.proposal_id,))
+            else:
+                conn.execute("UPDATE idempotency_keys SET decision=? WHERE proposal_id=?",
+                             (proposal.decision, proposal.proposal_id))
+            proposal.revision += 1
+            self._store(conn, proposal)
+            return proposal
 
     def get_proposal(self, proposal_id: str) -> SettlementProposal | None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             row = conn.execute(
                 "SELECT payload_json FROM proposals WHERE proposal_id = ?", (proposal_id,)
             ).fetchone()
         return SettlementProposal.model_validate_json(row["payload_json"]) if row else None
 
     def list_proposals(self) -> list[SettlementProposal]:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             rows = conn.execute("SELECT payload_json FROM proposals ORDER BY updated_at DESC").fetchall()
         return [SettlementProposal.model_validate_json(r["payload_json"]) for r in rows]
 
-    def post_approved_settlement(self, proposal: SettlementProposal) -> SettlementProposal:
-        """Atomically post balanced journal legs + physical mass-balance stock movements."""
-        if proposal.decision == "APPROVED_AND_POSTED":
-            return proposal
-        if proposal.decision not in ("AWAITING_APPROVAL", "HELD_BY_RULE"):
-            raise ValueError(f"Proposal in state {proposal.decision} cannot be posted.")
-        if not (proposal.karigar_resolution and proposal.challan_resolution and proposal.tax_tds and proposal.mass_balance):
-            raise ValueError("Proposal missing resolved karigar, challan, tax, or mass-balance data.")
-
-        karigar = self.get_karigar(proposal.karigar_resolution.matched_id or "")
-        challan = self.get_challan(proposal.challan_resolution.matched_id or "")
-        if not karigar or not challan:
-            raise ValueError("Karigar or Challan not found in ledger.")
-
-        dr_p = sum(_paise(l.debit_inr) for l in proposal.proposed_legs)
-        cr_p = sum(_paise(l.credit_inr) for l in proposal.proposed_legs)
-        if dr_p != cr_p or dr_p == 0:
-            raise ValueError(f"Refusing to post unbalanced voucher: Dr={dr_p}p Cr={cr_p}p")
-
-        today_str = date.today().isoformat()
-        with self._connect() as conn:
-            count = conn.execute("SELECT COUNT(*) AS c FROM vouchers").fetchone()["c"]
-            voucher_no = f"JWS-2026-{count + 1:04d}"
+    def post_approved_settlement(
+        self, proposal: SettlementProposal, *, confirm_pricing: bool = False
+    ) -> SettlementProposal:
+        """Serialize approvals and validate the persisted revision against current balances."""
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            current = self._load(conn, proposal.proposal_id)
+            if not current:
+                raise ValueError("Save the proposal before posting.")
+            if current.decision == "APPROVED_AND_POSTED":
+                return current
+            if current.revision != proposal.revision or current.decision != "AWAITING_APPROVAL":
+                raise ValueError("Only the current awaiting-approval revision may be posted.")
+            proposal = current
+            if not (proposal.karigar_resolution and proposal.challan_resolution
+                    and proposal.tax_tds and proposal.mass_balance):
+                raise ValueError("Missing settlement data.")
+            if any(g and not g.safe for g in (proposal.input_guard_verdict, proposal.guard_verdict)):
+                raise ValueError("Guard review required.")
+            if not proposal.mass_balance.within_tolerance or not proposal.mass_balance.reconciled:
+                raise ValueError("Material balance is outside tolerance or unreconciled.")
+            if proposal.section_143 and proposal.section_143.status == "BREACHED":
+                raise ValueError("Challan requires compliance review.")
+            key = conn.execute("SELECT * FROM idempotency_keys WHERE content_sha256=?",
+                               (proposal.content_sha256,)).fetchone()
+            if key and (key["proposal_id"] != proposal.proposal_id or key["voucher_no"]):
+                raise ValueError("Document already registered or posted.")
+            karigar = self.get_karigar(proposal.karigar_resolution.matched_id or "")
+            challan = self.get_challan(proposal.challan_resolution.matched_id or "")
+            if not karigar or not challan or challan.karigar_id != karigar.id or challan.status == "CLOSED":
+                raise ValueError("No matching open challan.")
+            bom = self.get_bom(challan.bom_id)
+            if not bom or check_section_143(challan).status == "BREACHED":
+                raise ValueError("Missing BOM or expired challan.")
+            ext = proposal.extracted
+            mb = compute_mass_balance(challan, bom, ext)
+            tax = compute_tax_and_tds(karigar, bom, ext)
+            if (mb != proposal.mass_balance or tax != proposal.tax_tds or not mb.reconciled
+                    or not mb.within_tolerance or build_settlement_legs(karigar, tax) != proposal.proposed_legs):
+                raise ValueError("Balances or calculations changed. Recalculate and review the proposal.")
+            if (tax.taxable_labour_inr <= 0 or tax.net_payable_inr < 0 or not 0 <= tax.gst_rate_pct <= 100
+                    or any(x is not None and x <= 0 for x in (ext.labour_rate_per_unit, ext.claimed_labour_total))):
+                raise ValueError("Verify the quantity, rate, bill total and GST before posting.")
+            proposal.pricing_warnings = pricing_warnings(ext, bom)
+            if proposal.pricing_warnings and not confirm_pricing:
+                raise ValueError("Confirm pricing discrepancies before approval.")
+            proposal.pricing_confirmed = confirm_pricing
+            today = date.today()
+            today_str = today.isoformat()
+            prefix = f"JWS-{financial_year_start(today)}-"
+            if ext.bill_number and ext.bill_number.strip():
+                # Catch a rescan or different file format even when the hashes differ.
+                normalized = "".join(ext.bill_number.casefold().split())
+                bills = conn.execute(
+                    """SELECT v.voucher_no, json_extract(p.payload_json, '$.extracted.bill_number')
+                       FROM vouchers v JOIN proposals p ON p.proposal_id=v.proposal_id
+                       WHERE v.karigar_id=? AND v.voucher_no LIKE ?""",
+                    (karigar.id, prefix + "%"),
+                )
+                for voucher, bill in bills:
+                    if bill and "".join(bill.casefold().split()) == normalized:
+                        raise ValueError(f"Bill already posted under {voucher}. Review the original voucher.")
+            last = conn.execute(
+                "SELECT MAX(CAST(substr(voucher_no, ?) AS INTEGER)) FROM vouchers WHERE voucher_no LIKE ?",
+                (len(prefix) + 1, prefix + "%"),
+            ).fetchone()[0] or 0
+            voucher_no = f"{prefix}{last + 1:04d}"
             narration = (
                 f"Job-Work settlement for {challan.challan_no} ({challan.lot_label}); "
                 f"FG {proposal.mass_balance.finished_weight_kg}kg, Scrap {proposal.mass_balance.scrap_weight_kg}kg, "
@@ -634,7 +741,9 @@ class JobWorkLedgerDB:
                 )
 
             # Update challan settled raw material & status
-            new_settled = round(min(challan.issued_raw_kg, challan.settled_raw_kg + mb.raw_accounted_kg), 3)
+            new_settled = round(challan.settled_raw_kg + mb.raw_accounted_kg, 3)
+            if new_settled > challan.issued_raw_kg:
+                raise ValueError("Settlement exceeds outstanding material.")
             new_status = "CLOSED" if (challan.issued_raw_kg - new_settled) <= 0.05 else "PARTIAL"
             conn.execute(
                 "UPDATE challans SET settled_raw_kg = ?, status = ? WHERE challan_no = ?",
@@ -642,6 +751,10 @@ class JobWorkLedgerDB:
             )
 
             # Update karigar FY cumulative paid amount for future TDS 194C checks
+            fy = financial_year_start(today)
+            if karigar.fy_start_year not in (None, fy):
+                karigar.fy_paid_before_inr = 0
+            karigar.fy_start_year = fy
             karigar.fy_paid_before_inr = float(_d(karigar.fy_paid_before_inr + proposal.tax_tds.taxable_labour_inr))
             conn.execute(
                 "UPDATE karigars SET payload_json = ? WHERE id = ?",
@@ -661,28 +774,34 @@ class JobWorkLedgerDB:
                 ),
             )
 
-        proposal.decision = "APPROVED_AND_POSTED"
-        proposal.posted_voucher_no = voucher_no
-        proposal.tally_xml = tally_xml
-        proposal.trial_balance_proof = self.trial_balance()
-        self.save_proposal(proposal)
-        return proposal
+            proposal.decision = "APPROVED_AND_POSTED"
+            proposal.revision += 1
+            proposal.posted_voucher_no = voucher_no
+            remember_approved(conn, proposal, challan, voucher_no)
+            proposal.tally_xml = tally_xml
+            proposal.trial_balance_proof = self._trial_balance(conn)
+            self._store(conn, proposal)
+            return proposal
 
     def trial_balance(self) -> dict[str, Any]:
-        """Compute full Trial Balance & verify exact paisa-level Dr == Cr invariant."""
-        with self._connect() as conn:
-            rows = conn.execute(
-                """SELECT account,
-                          SUM(debit_paise) AS dr_p,
-                          SUM(credit_paise) AS cr_p
-                   FROM journal_legs
-                   GROUP BY account
-                   ORDER BY account"""
-            ).fetchall()
-            v_count = conn.execute("SELECT COUNT(*) AS c FROM vouchers").fetchone()["c"]
-            stock_rows = conn.execute(
-                "SELECT bucket, ROUND(SUM(qty_kg), 3) AS total_kg FROM stock_movements GROUP BY bucket ORDER BY bucket"
-            ).fetchall()
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN")
+            return self._trial_balance(conn)
+
+    @staticmethod
+    def _trial_balance(conn: sqlite3.Connection) -> dict[str, Any]:
+        rows = conn.execute(
+            """SELECT account,
+                      SUM(debit_paise) AS dr_p,
+                      SUM(credit_paise) AS cr_p
+               FROM journal_legs
+               GROUP BY account
+               ORDER BY account"""
+        ).fetchall()
+        v_count = conn.execute("SELECT COUNT(*) AS c FROM vouchers").fetchone()["c"]
+        stock_rows = conn.execute(
+            "SELECT bucket, ROUND(SUM(qty_kg), 3) AS total_kg FROM stock_movements GROUP BY bucket ORDER BY bucket"
+        ).fetchall()
 
         accounts = []
         total_dr_p = 0
